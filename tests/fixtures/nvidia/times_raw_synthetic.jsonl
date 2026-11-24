@@ -1,0 +1,19 @@
+{"table": "TARGET_INFO_GPU", "id": 0, "name": "Synthetic GPU", "smCount": 132}
+{"table": "StringIds", "id": 1, "value": "krnl_GPUTPCTrackletConstructor"}
+{"table": "StringIds", "id": 2, "value": "krnl_GPUTPCTrackletSelector"}
+{"table": "StringIds", "id": 3, "value": "krnl_GPUTPCCompressionGatherKernels_multiBlock"}
+{"table": "StringIds", "id": 4, "value": "void cub::DeviceRadixSortOnesweepKernel<cub::DeviceRadixSortPolicy<unsigned int, cub::NullType, unsigned int>::Policy900, false, unsigned int, cub::NullType, unsigned int, int, int, cub::detail::identity_decomposer_t>"}
+{"table": "StringIds", "id": 5, "value": "string not referenced by any kernel"}
+{"table": "StringIds", "id": 6, "value": "krnl_GPUTPCGMMergerCollect"}
+{"table": "CUPTI_ACTIVITY_KIND_MEMCPY", "start": 900000, "end": 1000000, "bytes": 4096, "copyKind": 1}
+{"table": "CUPTI_ACTIVITY_KIND_KERNEL", "start": 1000000, "end": 3000000, "demangledName": 1, "streamId": 13, "gridX": 132, "blockX": 256}
+{"table": "CUPTI_ACTIVITY_KIND_KERNEL", "start": 3500000, "end": 4000000, "demangledName": 2, "streamId": 13, "gridX": 132, "blockX": 192}
+{"table": "CUPTI_ACTIVITY_KIND_KERNEL", "start": 4100000, "end": 4200000, "demangledName": 4, "streamId": 13, "gridX": 64, "blockX": 256}
+{"table": "CUPTI_ACTIVITY_KIND_KERNEL", "start": 5000000, "end": 5600000, "demangledName": 6, "streamId": 13, "gridX": 132, "blockX": 256}
+{"table": "CUPTI_ACTIVITY_KIND_KERNEL", "start": 6000000, "end": 6100000, "demangledName": 3, "streamId": 13, "gridX": 132, "blockX": 256}
+{"table": "CUPTI_ACTIVITY_KIND_KERNEL", "start": 1
+{"table": "CUPTI_ACTIVITY_KIND_KERNEL", "start": 10000000, "end": 12500000, "demangledName": 1, "streamId": 13, "gridX": 132, "blockX": 256}
+{"table": "CUPTI_ACTIVITY_KIND_KERNEL", "start": 12000000, "end": 12700000, "demangledName": 2, "streamId": 14, "gridX": 132, "blockX": 192}
+{"table": "CUPTI_ACTIVITY_KIND_KERNEL", "start": 12600000, "end": 13600000, "demangledName": 2, "streamId": 13, "gridX": 132, "blockX": 192}
+{"table": "CUPTI_ACTIVITY_KIND_KERNEL", "start": 14000000, "end": 14800000, "demangledName": 6, "streamId": 13, "gridX": 132, "blockX": 256}
+{"table": "CUPTI_ACTIVITY_KIND_KERNEL", "start": 15000000, "end": 15050000, "demangledName": 3, "streamId": 13, "gridX": 132, "blockX": 256}

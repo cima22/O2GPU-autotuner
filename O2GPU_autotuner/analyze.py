@@ -1,21 +1,133 @@
 #!/usr/bin/env python3
 
 import os
-import sys
+import csv
 import yaml
 import argparse
+from dataclasses import dataclass, asdict
+
+import numpy as np
 import optuna
 from optuna.study import get_all_study_summaries
+from scipy import stats as sps
 
 from O2GPU_autotuner.benchmark_backend.benchmarkBackend import BenchmarkBackend
+from O2GPU_autotuner import environment
 
 TUNER_WORKDIR = os.getenv("TUNER_WORKDIR", os.path.join(os.path.dirname(__file__), "../../standalone"))
+
+DEFAULT = "default"
+OPTIMIZED = "optimized"
+
+
+
+# --------------------------------------------------------------------------- validation statistics
+# Welch's unequal-variance t-test (scipy ttest_ind, equal_var=False) on default vs. optimized.
+
+IMPROVEMENT = "improvement"
+SLOWDOWN = "slowdown"
+NO_DIFFERENCE = "no significant difference"
+INSUFFICIENT = "insufficient data"
+
+
+@dataclass
+class Comparison:
+    n_default: int
+    n_optimized: int
+    mean_default: float
+    mean_optimized: float
+    std_default: float          # sample std (ddof=1)
+    std_optimized: float
+    gain: float                 # mean_default - mean_optimized (ms); > 0 means optimized is faster
+    gain_ci_low: float
+    gain_ci_high: float
+    confidence: float
+    p_value: float
+    df: float
+    speedup: float              # mean_default / mean_optimized
+    improvement_pct: float      # 100 * gain / mean_default
+    improvement_ci_low_pct: float
+    improvement_ci_high_pct: float
+    verdict: str
+
+    def as_dict(self):
+        return asdict(self)
+
+
+def welch(a, b, confidence=0.95):
+    """Welch's t-test for mean(a) - mean(b). Returns (diff, ci_low, ci_high, p_value, df)."""
+    a = np.asarray(a, dtype=float)
+    b = np.asarray(b, dtype=float)
+    diff = float(a.mean() - b.mean())
+    if a.var(ddof=1) == 0.0 and b.var(ddof=1) == 0.0:
+        # Both samples constant: scipy returns NaN here, but the difference is exact.
+        return diff, diff, diff, (1.0 if diff == 0.0 else 0.0), float(a.size + b.size - 2)
+    result = sps.ttest_ind(a, b, equal_var=False)
+    ci = result.confidence_interval(confidence_level=confidence)
+    return diff, float(ci.low), float(ci.high), float(result.pvalue), float(result.df)
+
+
+def compare(default_ms, optimized_ms, confidence=0.95):
+    """Compare default vs. optimized wall-time samples (one sample per independent run).
+
+    The verdict is IMPROVEMENT / SLOWDOWN only if the confidence interval of the
+    difference of means excludes zero; otherwise NO_DIFFERENCE. With fewer than two
+    samples per side no interval can be computed and the verdict is INSUFFICIENT.
+    """
+    d = np.asarray(default_ms, dtype=float)
+    o = np.asarray(optimized_ms, dtype=float)
+    if d.size == 0 or o.size == 0:
+        raise ValueError("Need at least one sample per configuration")
+    mean_d, mean_o = float(d.mean()), float(o.mean())
+    nan = float("nan")
+    gain = mean_d - mean_o
+    speedup = mean_d / mean_o if mean_o > 0 else float("inf")
+    improvement_pct = 100.0 * gain / mean_d if mean_d else nan
+
+    if d.size < 2 or o.size < 2:
+        return Comparison(int(d.size), int(o.size), mean_d, mean_o,
+                          float(d.std(ddof=1)) if d.size > 1 else nan, float(o.std(ddof=1)) if o.size > 1 else nan,
+                          gain, nan, nan, confidence, nan, nan, speedup, improvement_pct, nan, nan, INSUFFICIENT)
+
+    gain, lo, hi, p, df = welch(d, o, confidence)
+    if lo > 0:
+        verdict = IMPROVEMENT
+    elif hi < 0:
+        verdict = SLOWDOWN
+    else:
+        verdict = NO_DIFFERENCE
+    return Comparison(int(d.size), int(o.size), mean_d, mean_o, float(d.std(ddof=1)), float(o.std(ddof=1)),
+                      gain, lo, hi, confidence, p, df, speedup, improvement_pct,
+                      100.0 * lo / mean_d, 100.0 * hi / mean_d, verdict)
+
+
+def format_report(c):
+    pct = int(round(c.confidence * 100))
+    lines = [
+        "========== TIMING RESULTS ==========",
+        f"[DEFAULT]   mean = {c.mean_default:.3f} ms | std = {c.std_default:.3f} ms | n = {c.n_default}",
+        f"[OPTIMIZED] mean = {c.mean_optimized:.3f} ms | std = {c.std_optimized:.3f} ms | n = {c.n_optimized}",
+        "",
+        f"Gain        = {c.gain:.3f} ms  ({pct}% CI: [{c.gain_ci_low:.3f}, {c.gain_ci_high:.3f}] ms)",
+        f"Improvement = {c.improvement_pct:.2f}%  ({pct}% CI: [{c.improvement_ci_low_pct:.2f}, {c.improvement_ci_high_pct:.2f}] %)",
+        f"Speedup     = {c.speedup:.3f}x",
+        f"p-value     = {c.p_value:.3g}  (Welch's t-test, df = {c.df:.1f})",
+        "",
+        f"Verdict: {c.verdict.upper()}",
+    ]
+    if c.verdict == INSUFFICIENT:
+        lines.append("At least 2 repetitions per configuration are needed for a confidence interval (use --repeats).")
+    lines.append("====================================")
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- tuning results
 
 def load_config(output_dir):
     config_path = os.path.join(output_dir, "run_config.yaml")
     if not os.path.exists(config_path):
         raise FileNotFoundError(f"No config found in {output_dir}")
-    
+
     with open(config_path) as f:
         return yaml.safe_load(f)
 
@@ -30,18 +142,6 @@ def load_best_from_db(db_path):
     best = study.best_trial
 
     return study_name, best.value, best.params, best.user_attrs
-
-def load_trial_from_db(db_path):
-    storage = f"sqlite:///{db_path}"
-    summaries = get_all_study_summaries(storage=storage)
-    if not summaries:
-        raise RuntimeError("No studies found in DB")
-
-    study_name = summaries[0].study_name
-    study = optuna.load_study(study_name=study_name, storage=storage)
-
-    trial = study.trials[0] 
-    return study_name, trial.value, trial.params, trial.user_attrs
 
 def reshape_config(flat_params, user_attrs):
     kernel_updates = {}
@@ -65,88 +165,154 @@ def reshape_config(flat_params, user_attrs):
 
     return {**kernel_updates, **macro_updates}
 
-def main():
-    parser = argparse.ArgumentParser(description="Extract best configs from Optuna studies and write param and header files.")
-    parser.add_argument("directory", help="Tuning directory")
-    parser.add_argument("--runs", type=int, default=12, help="Number of benchmark runs to average for the final DEFAULT/OPTIMIZED comparison")
-    args = parser.parse_args()
-    workdir = os.path.realpath(args.directory)
-    if not os.path.isdir(workdir):
-        print(f"[ERROR] Not a directory: {workdir}")
-        return
-    config = load_config(workdir)
-    dataset = (config["dataset"])
-    backend = str(config["backend"])
-    db_files = [f for f in os.listdir(workdir) if f.endswith(".db")]
+def extract_best_configs(workdir):
+    """Merge the best trial of every study (*.db) in `workdir`. Returns (params, user_attrs)."""
+    db_files = sorted(f for f in os.listdir(workdir) if f.endswith(".db"))
     if not db_files:
-        print("[ERROR] No .db files found")
-        return
-    print("\n========== EXTRACTING BEST CONFIGS ==========\n")
+        raise FileNotFoundError("No .db files found")
     merged_config = {}
     merged_user_attrs = {}
-    for db in sorted(db_files):
+    for db in db_files:
         db_path = os.path.join(workdir, db)
         try:
             study_name, value, params, user_attrs = load_best_from_db(db_path)
-            print(f"{db}:")
-            print(f"  study: {study_name}")
-            print(f"  best value: {value}")
-            print(f"  params: {params}")
-            print(f"  user attrs: {user_attrs}\n")
-            for k, v in params.items():
-                if k in merged_config:
-                    print(f"[WARNING] Overwriting key: {k}")
-                merged_config[k] = v
-            for k, v in user_attrs.items():
-                if k in merged_user_attrs:
-                    print(f"[WARNING] Overwriting key: {k}")
-                merged_user_attrs[k] = v
         except Exception as e:
             print(f"[ERROR] Failed reading {db}: {e}")
+            continue
+        print(f"{db}:")
+        print(f"  study: {study_name}")
+        print(f"  best value: {value}")
+        print(f"  params: {params}")
+        print(f"  user attrs: {user_attrs}\n")
+        for k, v in params.items():
+            if k in merged_config:
+                print(f"[WARNING] Overwriting key: {k}")
+            merged_config[k] = v
+        for k, v in user_attrs.items():
+            if k in merged_user_attrs:
+                print(f"[WARNING] Overwriting key: {k}")
+            merged_user_attrs[k] = v
+    return merged_config, merged_user_attrs
+
+def measurement_order(repeats):
+    """ABBA ordering: alternate which configuration runs first in each round, so that
+    linear drift (thermals, clocks, other load) affects both configurations equally."""
+    return [(DEFAULT, OPTIMIZED) if r % 2 == 0 else (OPTIMIZED, DEFAULT) for r in range(repeats)]
+
+def measure_interleaved(backend, dumps, repeats, warmup=1):
+    """Run `ca` alternately with each parameter dump. Each invocation contributes one sample:
+    the mean of the per-event wall times it prints (events differ in size, so per-event values
+    are not independent samples of the same quantity). Returns (samples, rows)."""
+    for w in range(warmup):
+        for label in (DEFAULT, OPTIMIZED):
+            print(f"[INFO] Warm-up {w + 1}/{warmup}: {label}")
+            backend.get_sync_wall_times(dump=dumps[label])
+    samples = {DEFAULT: [], OPTIMIZED: []}
+    rows = []
+    for r, pair in enumerate(measurement_order(repeats)):
+        for position, label in enumerate(pair):
+            wall_times = np.asarray(backend.get_sync_wall_times(dump=dumps[label]), dtype=float)
+            if wall_times.size == 0:
+                raise RuntimeError(f"No 'Total Wall Time' found in the output of the {label} run")
+            value = float(np.mean(wall_times))
+            samples[label].append(value)
+            rows.append({"round": r, "position": position, "config": label, "mean_wall_time_ms": value,
+                         "n_values": int(wall_times.size), "wall_times_ms": " ".join(f"{x:.3f}" for x in wall_times)})
+            print(f"[INFO] Round {r + 1}/{repeats} {label:9s}: {value:.3f} ms")
+    return samples, rows
+
+def write_validation(workdir, rows, comparison):
+    with open(os.path.join(workdir, "validation_samples.csv"), "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=["round", "position", "config", "mean_wall_time_ms", "n_values", "wall_times_ms"])
+        writer.writeheader()
+        writer.writerows(rows)
+    with open(os.path.join(workdir, "validation_summary.yaml"), "w") as f:
+        yaml.safe_dump({k: (v.item() if hasattr(v, "item") else v) for k, v in comparison.as_dict().items()}, f, sort_keys=False)
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="Extract best configs from Optuna studies, write param and header files, and validate them against the defaults.")
+    parser.add_argument("directory", help="Tuning directory")
+    parser.add_argument("--repeats", type=int, default=5, help="Interleaved measurement rounds per configuration (default: 5)")
+    parser.add_argument("--warmup", type=int, default=1, help="Discarded warm-up rounds before measuring (default: 1)")
+    parser.add_argument("--confidence", type=float, default=0.95, help="Confidence level of the reported interval (default: 0.95)")
+    parser.add_argument("--runs", type=int, default=12,
+                        help="Benchmark runs (`ca --runs`) per measurement, averaged into one sample; only used when "
+                             "the tuning did not set --nEvents, otherwise `ca -n <nEvents>` is used (default: 12)")
+    parser.add_argument("--env-setup", default=None,
+                        help="Shell snippet preparing the environment for ca/root, or 'none' (default: the one "
+                             "used by o2gpu-tune, saved in run_config.yaml; for older runs the same automatic "
+                             f"choice as o2gpu-tune: ${environment.ENV_VAR}, ${environment.O2_DIR_VAR}, CMake cache)")
+    args = parser.parse_args(argv)
+    if args.repeats < 1:
+        parser.error("--repeats must be >= 1")
+    if args.warmup < 0:
+        parser.error("--warmup must be >= 0")
+    if args.runs < 1:
+        parser.error("--runs must be >= 1")
+    if not 0.0 < args.confidence < 1.0:
+        parser.error("--confidence must be in (0, 1)")
+    return args
+
+def resolve_env_setup(cli_value, config):
+    """Explicit setup for environment.resolve_and_load: --env-setup, else exactly what o2gpu-tune
+    used (saved in run_config.yaml, "none" if it inherited its environment), else None for runs
+    made before env_setup was recorded (then the automatic choice applies)."""
+    if cli_value:
+        return cli_value
+    if "env_setup" in config:
+        return config["env_setup"] or environment.DISABLED
+    return None
+
+def main(argv=None, backend_factory=BenchmarkBackend):
+    args = parse_args(argv)
+    workdir = os.path.realpath(args.directory)
+    if not os.path.isdir(workdir):
+        print(f"[ERROR] Not a directory: {workdir}")
+        return 1
+    config = load_config(workdir)
+    try:
+        child_env, _ = environment.resolve_and_load(resolve_env_setup(args.env_setup, config), os.path.realpath(TUNER_WORKDIR))
+    except RuntimeError as e:
+        print(f"[ERROR] {e}")
+        return 1
+    print("\n========== EXTRACTING BEST CONFIGS ==========\n")
+    try:
+        merged_config, merged_user_attrs = extract_best_configs(workdir)
+    except FileNotFoundError as e:
+        print(f"[ERROR] {e}")
+        return 1
 
     print("\n========== WRITING PARAM FILE ==========\n")
-    dump_path = os.path.join(workdir, "optimized.par")
-    dump_default_path = os.path.join(workdir, "default.par")
+    dumps = {DEFAULT: os.path.join(workdir, "default.par"), OPTIMIZED: os.path.join(workdir, "optimized.par")}
     header_path = os.path.join(workdir, "optimized.h")
     original_cwd = os.getcwd()
     os.chdir(TUNER_WORKDIR)
     param_file = os.path.realpath(str(config["parameter_file"]))
     reshaped_config = reshape_config(merged_config, merged_user_attrs)
     try:
-        backend = BenchmarkBackend(workdir, backend=backend, num_runs=args.runs)
-        backend.dataset = dataset
+        backend = backend_factory(workdir, backend=str(config["backend"]), num_runs=args.runs, env=child_env)
+        backend.dataset = config["dataset"]
         backend.num_events = config["nEvents"]
-        print("[INFO] Running backend to verify performance...")
-        backend.update_param_file({}, param_file, dump_path=dump_default_path)
-        def_mean, def_std_dev = backend.get_sync_mean_time(dump=dump_default_path)
-        backend.update_param_file(reshaped_config, param_file, modified_header_path = header_path, dump_path=dump_path)
+        backend.update_param_file({}, param_file, dump_path=dumps[DEFAULT])
+        backend.update_param_file(reshaped_config, param_file, modified_header_path=header_path, dump_path=dumps[OPTIMIZED])
         print(f"[INFO] Parameter file written to: {header_path}")
-        print(f"[INFO] Dump written to: {dump_path}")
-        opt_mean, opt_std_dev = backend.get_sync_mean_time(dump=dump_path)
-        print("\n========== TIMING RESULTS ==========")
-        print(f"[DEFAULT] mean = {def_mean:.6f} ms | std = {def_std_dev:.6f} ms")
-        print(f"[OPTIMIZED] mean = {opt_mean:.6f} ms | std = {opt_std_dev:.6f} ms")
+        print(f"[INFO] Dump written to: {dumps[OPTIMIZED]}")
 
-        if opt_mean > def_mean:
-            slowdown = opt_mean - def_mean
-            slowdown_pct = 100.0 * slowdown / def_mean
-            raise RuntimeError(f"\nOptimization FAILED: slower configuration detected\nDefault mean : {def_mean:.6f} ms\nOptimized mean: {opt_mean:.6f} ms\nSlowdown     : +{slowdown:.6f} ms ({slowdown_pct:.2f}%)")
-
-        gain = def_mean - opt_mean
-        speedup = def_mean / opt_mean if opt_mean > 0 else float("inf")
-        improvement_pct = 100.0 * gain / def_mean
-        print("\nOptimization SUCCESS")
-        print(f"Gain      = {gain:.6f} ms")
-        print(f"Speedup   = {speedup:.3f}x")
-        print(f"Improvement = {improvement_pct:.2f}%")
-        print("====================================\n")
-
+        print(f"\n[INFO] Validating: {args.warmup} warm-up + {args.repeats} interleaved rounds per configuration")
+        samples, rows = measure_interleaved(backend, dumps, args.repeats, warmup=args.warmup)
+        comparison = compare(samples[DEFAULT], samples[OPTIMIZED], confidence=args.confidence)
+        write_validation(workdir, rows, comparison)
+        print()
+        print(format_report(comparison))
+        print(f"[INFO] Raw samples: {os.path.join(workdir, 'validation_samples.csv')}")
+        print(f"[INFO] Summary:     {os.path.join(workdir, 'validation_summary.yaml')}\n")
+        return 1 if comparison.verdict == SLOWDOWN else 0
     except Exception as e:
         print(f"[ERROR] Failed to test optimised configuration: {e}")
-
+        return 1
     finally:
         os.chdir(original_cwd)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -1,0 +1,17 @@
+GPU processing enabled
+GPU Tracker library loaded and GPU tracker object created sucessfully
+Created GPUReconstruction instance for device type CUDA (2)
+Standalone Test Framework for CA Tracker - Using GPU
+Cache file content outdated (launch bounds)
+Starting CUDA RTC Compilation
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function 'krnl_GPUTPCNeighboursCleaner' for 'sm_90'
+ptxas info    : Used 40 registers, 384 bytes cmem[0]
+ptxas error   : Entry function 'krnl_GPUTPCNeighboursFinder' uses too much shared data (0x10400 bytes, 0xc000 max)
+ptxas info    : Compiling entry function 'krnl_GPUTPCStartHitsFinder' for 'sm_90'
+ptxas info    : Used 32 registers, 384 bytes cmem[0]
+ptxas error   : Entry function 'krnl_GPUTPCTrackletSelector' uses too much local data (0x1d340 bytes, 0x1c000 max)
+ptxas info    : Compiling entry function 'krnl_GPUTPCCreateTrackingData' for 'sm_90'
+terminate called after throwing an instance of 'std::runtime_error'
+  what():  Error during CUDA compilation
+ERROR: Benchmark crashed. Return code: 134

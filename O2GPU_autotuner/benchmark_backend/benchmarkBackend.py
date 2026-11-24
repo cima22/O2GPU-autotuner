@@ -14,8 +14,14 @@ from pathlib import Path
 import re
 import tempfile
 
+from O2GPU_autotuner.benchmark_backend import parsing
+
 class BenchmarkBackend:
-    def __init__(self, output_folder, backend="auto", debug=False, num_runs=3):
+    def __init__(self, output_folder, backend="auto", debug=False, num_runs=3, env=None):
+        """num_runs: `ca --runs` when no number of events is set.
+        env: environment for every external program (ca, root, profilers, compilers), e.g. from
+        O2GPU_autotuner.environment.capture_env(). None means: inherit this process' environment."""
+        self.env = env
         self.output_folder = output_folder
         self.benchmark_backend_log = os.path.join(self.output_folder, 'benchmark_backend.log')
         if not os.path.exists(self.output_folder):
@@ -26,7 +32,7 @@ class BenchmarkBackend:
         self.param_dump = "parameters.out"
         self.debug = debug
         self.vRAM = 13000000000
-        self.backend = backend if backend != "auto" else BenchmarkBackend._detect_GPUs_vendor(self.debug)
+        self.backend = backend if backend != "auto" else BenchmarkBackend._detect_GPUs_vendor(self.debug, self.env)
         if os.path.exists("rtccache"):
             shutil.rmtree("rtccache", ignore_errors=True)
         if self.backend not in ["amd", "nvidia"]:
@@ -36,9 +42,9 @@ class BenchmarkBackend:
             self.profiler = "rocprofv2"
             self.profiler_options = ["--hip-activity",  "-o", "times_raw", "-d", f"{self.output_folder}"]
             self.gpu_lang = "HIP"
-            self.warpSize = BenchmarkBackend._AMD_get_warp_size()
-            self.nSMs = BenchmarkBackend._AMD_get_number_of_compute_units()
-            self.GPUlimits = BenchmarkBackend._AMD_get_sm_limits()
+            self.warpSize = BenchmarkBackend._AMD_get_warp_size(self.env)
+            self.nSMs = BenchmarkBackend._AMD_get_number_of_compute_units(self.env)
+            self.GPUlimits = BenchmarkBackend._AMD_get_sm_limits(self.env)
             self._get_df_from_raw = self._AMD_get_df_from_raw
             self.detectFailingKernels = self._AMD_detectFailingKernels
         if self.backend == "nvidia":
@@ -46,28 +52,33 @@ class BenchmarkBackend:
             self.profiler_options = ["profile", "-o", f"{os.path.join(self.output_folder, 'report.nsys-rep')}", "--force-overwrite", "true"]
             self.gpu_lang = "CUDA"
             self.warpSize = BenchmarkBackend._NVIDIA_get_warp_size()
-            self.nSMs = BenchmarkBackend._NVIDIA_get_number_of_streaming_multiprocessors()
-            self.GPUlimits = BenchmarkBackend._NVIDIA_get_sm_limits()
+            self.nSMs = BenchmarkBackend._NVIDIA_get_number_of_streaming_multiprocessors(self.env)
+            self.GPUlimits = BenchmarkBackend._NVIDIA_get_sm_limits(self.env)
             self._get_df_from_raw = self._NVIDIA_get_df_from_raw
             self.detectFailingKernels = self._NVIDIA_detectFailingKernels
         try:
-            BenchmarkBackend._detect_profiler(self.profiler)
+            BenchmarkBackend._detect_profiler(self.profiler, self.env)
         except FileNotFoundError as e:
             print("Profiler not found! Please ensure it is installed and in your PATH.")
-            
+
     @staticmethod
-    def _detect_GPUs_vendor(debug=False):
-        if shutil.which("nvidia-smi"):
+    def _which(program, env=None):
+        """shutil.which, but searching the PATH of `env` (the environment the program will run in)."""
+        return shutil.which(program, path=(env or os.environ).get("PATH"))
+
+    @staticmethod
+    def _detect_GPUs_vendor(debug=False, env=None):
+        if BenchmarkBackend._which("nvidia-smi", env):
             try:
-                subprocess.run(["nvidia-smi"], capture_output=True, text=True, check=True)
+                subprocess.run(["nvidia-smi"], capture_output=True, text=True, check=True, env=env)
                 if debug:
                     print("Detected NVIDIA GPU(s)")
                 return "nvidia"
             except subprocess.CalledProcessError:
                 print("nvidia-smi found but not working properly.")
-        if shutil.which("rocm-smi"):
+        if BenchmarkBackend._which("rocm-smi", env):
             try:
-                subprocess.run(["rocm-smi"], capture_output=True, text=True, check=True)
+                subprocess.run(["rocm-smi"], capture_output=True, text=True, check=True, env=env)
                 if debug:
                     print("Detected AMD GPU(s)")
                 return "amd"
@@ -105,90 +116,90 @@ class BenchmarkBackend:
     #    return vendors[0]
         
     @staticmethod
-    def _AMD_get_warp_size():
+    def _AMD_get_warp_size(env=None):
         cmd = "echo '#include <hip/hip_runtime.h>\n#include <stdio.h>\nint main(){hipDeviceProp_t p;hipGetDeviceProperties(&p,0);printf(\"%d\\n\",p.warpSize);return 0;}' > /tmp/warp.cpp && hipcc /tmp/warp.cpp -o /tmp/warp && /tmp/warp"
         try:
-            result = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True)
+            result = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True, env=env)
             warp_size = int(result.stdout.strip())
         except (subprocess.CalledProcessError, ValueError):
             warp_size = 64
         return warp_size
 
     @staticmethod
-    def _AMD_get_number_of_compute_units():
+    def _AMD_get_number_of_compute_units(env=None):
         cmd = "rocminfo | grep -A15 'GPU' | grep 'Compute Unit' | head -n1 | awk '{print $3}'"
         cmd = "echo '#include <hip/hip_runtime.h>\n#include <stdio.h>\nint main(){hipDeviceProp_t p;hipGetDeviceProperties(&p,0);printf(\"%d\\n\",p.multiProcessorCount);return 0;}' > /tmp/sm.cpp && hipcc /tmp/sm.cpp -o /tmp/sm && /tmp/sm"
         try:
-            result = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True)
+            result = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True, env=env)
             nCU = int(result.stdout.strip())
         except (subprocess.CalledProcessError, ValueError):
             nCU = 1
         return nCU
 
     @staticmethod
-    def _AMD_get_max_threads_per_cu():
+    def _AMD_get_max_threads_per_cu(env=None):
         cmd = "echo '#include <hip/hip_runtime.h>\n#include <stdio.h>\nint main(){hipDeviceProp_t p;hipGetDeviceProperties(&p,0);printf(\"%d\\n\",p.maxThreadsPerMultiProcessor);return 0;}' > /tmp/maxThreads.cpp && hipcc /tmp/maxThreads.cpp -o /tmp/maxThreads && /tmp/maxThreads"
         try:
-            result = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True)
+            result = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True, env=env)
             maxThreadsPerMultiProcessor = int(result.stdout.strip())
         except (subprocess.CalledProcessError, ValueError):
             maxThreadsPerMultiProcessor = 2560
         return maxThreadsPerMultiProcessor
 
     @staticmethod
-    def _AMD_get_sm_limits():
+    def _AMD_get_sm_limits(env=None):
         cmd = ("echo -e '#include <hip/hip_runtime.h>\\n#include <stdio.h>\\nint main(){hipDeviceProp_t p;hipGetDeviceProperties(&p,0);"
             "printf(\"%d %d %d %d %d\\\\n\",p.maxThreadsPerMultiProcessor,p.maxThreadsPerBlock,p.regsPerMultiprocessor,p.sharedMemPerMultiprocessor,p.maxBlocksPerMultiProcessor);return 0;}' "
             "> /tmp/sm_limits.cpp && hipcc /tmp/sm_limits.cpp -o /tmp/sm_limits && /tmp/sm_limits")
         try:
-            result = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True)
+            result = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True, env=env)
             max_threads, max_threads_per_block, regs, shm, max_blocks = map(int, result.stdout.strip().split())
         except (subprocess.CalledProcessError, ValueError):
             max_threads, max_threads_per_block, regs, shm, max_blocks = 2048, 1024, 65536, 102400, 24
         return {"max_threads_per_sm": max_threads, "max_threads_per_block": max_threads_per_block, "registers_per_sm": -1, "shared_mem_per_sm": shm, "max_blocks_per_sm": 24}
 
     @staticmethod
-    def _AMD_detectFailingKernels(log_file):
+    def _read_log(log_file):
         if not os.path.exists(log_file):
-            return set()
-        with open(log_file, "r") as f:
-            content = f.read()
-        if "error:" not in content:
-            return set()
-        matches = re.findall(r"error:.*?'krnl_GPUTPC(\w+)'", content)
-        return set(matches)
+            return ""
+        with open(log_file, "r", errors="replace") as f:
+            return f.read()
+
+    @staticmethod
+    def _AMD_detectFailingKernels(log_file):
+        return parsing.detect_failing_kernels_amd(BenchmarkBackend._read_log(log_file))
 
     @staticmethod
     def _NVIDIA_get_warp_size():
         return 32
     
     @staticmethod
-    def _NVIDIA_get_number_of_streaming_multiprocessors():
+    def _NVIDIA_get_number_of_streaming_multiprocessors(env=None):
         cmd = "echo '#include <cuda_runtime.h>\n#include <stdio.h>\nint main(){cudaDeviceProp p;cudaGetDeviceProperties(&p,0);printf(\"%d\\n\",p.multiProcessorCount);return 0;}' > /tmp/count_sm.cu && nvcc /tmp/count_sm.cu -o /tmp/count_sm && /tmp/count_sm"
         try:
-            result = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True)
+            result = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True, env=env)
             nSM = int(result.stdout.strip())
         except (subprocess.CalledProcessError, ValueError):
             nSM = 1
         return nSM
     
     @staticmethod
-    def _NVIDIA_get_max_threads_per_sm():
+    def _NVIDIA_get_max_threads_per_sm(env=None):
         cmd = "echo '#include <cuda_runtime.h>\n#include <stdio.h>\nint main(){cudaDeviceProp p;cudaGetDeviceProperties(&p,0);printf(\"%d\\n\",p.maxThreadsPerMultiProcessor);return 0;}' > /tmp/max_threads.cu && nvcc /tmp/max_threads.cu -o /tmp/max_threads && /tmp/max_threads"
         try:
-            result = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True)
+            result = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True, env=env)
             max_threads = int(result.stdout.strip())
         except (subprocess.CalledProcessError, ValueError):
             max_threads = 2048
         return max_threads
 
     @staticmethod
-    def _NVIDIA_get_sm_limits():
+    def _NVIDIA_get_sm_limits(env=None):
         cmd = ("echo '#include <cuda_runtime.h>\n#include <stdio.h>\nint main(){cudaDeviceProp p;cudaGetDeviceProperties(&p,0);"
             "printf(\"%d %d %d %d %d\\n\",p.maxThreadsPerMultiProcessor,p.maxThreadsPerBlock,p.regsPerMultiprocessor,p.sharedMemPerMultiprocessor,p.maxBlocksPerMultiProcessor);return 0;}' "
             "> /tmp/sm_limits.cu && nvcc /tmp/sm_limits.cu -o /tmp/sm_limits && /tmp/sm_limits")
         try:
-            result = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True)
+            result = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True, env=env)
             max_threads, max_threads_per_block, regs, shm, max_blocks = map(int, result.stdout.strip().split())
         except (subprocess.CalledProcessError, ValueError):
             max_threads, max_threads_per_block, regs, shm, max_blocks = 2048, 1024, 65536, 102400, 24
@@ -196,38 +207,34 @@ class BenchmarkBackend:
 
     @staticmethod
     def _NVIDIA_detectFailingKernels(log_file):
-        if not os.path.exists(log_file):
-            return set()
-        with open(log_file, "r") as f:
-            content = f.read()
-        if "ptxas error" not in content:
-            return set()
-        matches = re.findall(r"ptxas error.*Entry function 'krnl_GPUTPC(\w+)'", content, re.DOTALL)
-        return set(matches)
+        return parsing.detect_failing_kernels_nvidia(BenchmarkBackend._read_log(log_file))
     
     @staticmethod
-    def _detect_profiler(profiler):
+    def _detect_profiler(profiler, env=None):
         try:
-            subprocess.run([profiler, "--version"], capture_output=True, text=True, check=True)
+            subprocess.run([profiler, "--version"], capture_output=True, text=True, check=True, env=env)
         except subprocess.CalledProcessError as e:
             raise FileNotFoundError(f"{profiler} not found or not working properly.") from e
 	
     @staticmethod
-    def _run_and_log(cmd, global_log_path, run_log_path=None, timeout=None):
+    def _run_and_log(cmd, global_log_path, run_log_path=None, timeout=None, env=None):
         run_fpath = run_log_path or "tmp_run.log"
-        with open(run_fpath, "w") as run_f:
-            try:
-                result = subprocess.run(cmd, stdout=run_f, stderr=subprocess.STDOUT, timeout=timeout, check=True, text=True)
-                returncode = result.returncode
-            except subprocess.TimeoutExpired:
-                run_f.write("ERROR: Benchmark stalled and timed out.\n")
-                raise TimeoutError("Benchmark timed out")
-            except subprocess.CalledProcessError as e:
-                run_f.write(f"ERROR: Benchmark crashed. Return code: {e.returncode}\n")
-                raise RuntimeError(f"Benchmark crashed with return code {e.returncode}")
-        with open(global_log_path, "a") as global_f, open(run_fpath, "r") as run_f:
-            shutil.copyfileobj(run_f, global_f)
-        return returncode
+        try:
+            with open(run_fpath, "w") as run_f:
+                try:
+                    result = subprocess.run(cmd, stdout=run_f, stderr=subprocess.STDOUT, timeout=timeout, check=True, text=True, env=env)
+                    return result.returncode
+                except subprocess.TimeoutExpired:
+                    run_f.write("ERROR: Benchmark stalled and timed out.\n")
+                    raise TimeoutError("Benchmark timed out")
+                except subprocess.CalledProcessError as e:
+                    run_f.write(f"ERROR: Benchmark crashed. Return code: {e.returncode}\n")
+                    raise RuntimeError(f"Benchmark crashed with return code {e.returncode}")
+        finally:
+            # Keep the output of failed runs too; never append a log onto itself.
+            if os.path.abspath(run_fpath) != os.path.abspath(global_log_path):
+                with open(global_log_path, "a") as global_f, open(run_fpath, "r") as run_f:
+                    shutil.copyfileobj(run_f, global_f)
             
     def rtc(self, dump=None, rtc_cache=True, log_file=None):
         """Run-time compile the kernels with the launch bounds in `dump`.
@@ -237,7 +244,7 @@ class BenchmarkBackend:
         command = ["./ca", "--noEvents", "--sync", "-g", "--gpuType", self.gpu_lang, "--memSize", str(self.vRAM), "--RTCenable", "1", "--RTCTECHrunTest", "2", "--RTCTECHloadLaunchBoundsFromFile", dump_path]
         if rtc_cache:
             command += ["--RTCcacheOutput", "1"]
-        self._run_and_log(command, rtc_log, run_log_path=rtc_log, timeout=120)
+        self._run_and_log(command, rtc_log, run_log_path=rtc_log, timeout=120, env=self.env)
 
     def profile_benchmark(self, dataset=None, dump=None, RTC=True, run_log_file=None):
         self.dataset = dataset or self.dataset
@@ -255,7 +262,7 @@ class BenchmarkBackend:
         #if RTC and self.backend == "nvidia":
             #self._run_and_log(rtc_dump, self.benchmark_backend_log, run_log_file, timeout=120)
         timeout = 60 * self.num_events if self.num_events and self.num_events > 1 else 60 * self.num_runs # stall timeout check
-        self._run_and_log(command, self.benchmark_backend_log, run_log_file, timeout=timeout)
+        self._run_and_log(command, self.benchmark_backend_log, run_log_file, timeout=timeout, env=self.env)
         self._postprocess_profiler_output()
 
     def _postprocess_profiler_output(self):
@@ -271,60 +278,14 @@ class BenchmarkBackend:
             if os.path.isfile(report_file):
                 command = f"nsys export --type jsonlines --output {json_file} --include-json 1 -f 1 {report_file}"
                 with open(self.benchmark_backend_log, 'a') as f:
-                    subprocess.run(command, shell=True, cwd=self.output_folder, stdout=f, stderr=f)
+                    subprocess.run(command, shell=True, cwd=self.output_folder, stdout=f, stderr=f, env=self.env)
 
     def update_param_file(self, kernels_config, filename, modified_header_path = None, dump_path=None, log_file=None):
         tmp_file = f"/tmp/{os.path.basename(filename)}"
-        shutil.copyfile(filename, tmp_file)
-            
-        macro_updates = {}
-        kernel_updates = {}
-        for key, value in kernels_config.items():
-            if isinstance(value, dict):
-                kernel_updates[key] = value
-            elif key.startswith("PAR_"):
-                macro_updates[f"GPUCA_{key}"] = value
-        with open(tmp_file, "r") as f:
-            lines = f.readlines()
-        new_lines = []
-        for line in lines:
-            stripped = line.strip()
-            for macro_name, macro_value in macro_updates.items():
-                if stripped.startswith(f"#define {macro_name}"):
-                    line = f"#define {macro_name} {macro_value}\n"
-                    break
-            for kernel_name, config in kernel_updates.items():
-                define_name = f"GPUCA_LB_GPUTPC{kernel_name}"
-                match = re.match(rf"^(\s*#define\s+{define_name}\s+)(.*)", line)
-                if not match:
-                    continue
-                prefix = match.group(1)
-                rest = match.group(2).strip()
-                existing_vals = [v.strip() for v in rest.split(",") if v.strip()]
-                if not existing_vals:
-                    continue
-                if "block_size" in config and config["block_size"] is not None:
-                    if len(existing_vals) >= 1:
-                        existing_vals[0] = str(config["block_size"])
-                    else:
-                        existing_vals = [str(config["block_size"])]
-                if "blocks_per_sm" in config and config["blocks_per_sm"] is not None:
-                    bpsm = config["blocks_per_sm"]
-                    if bpsm > 0:
-                        if len(existing_vals) >= 2:
-                            existing_vals[1] = str(bpsm)
-                        else:
-                            existing_vals.append(str(bpsm))
-                    else:
-                        if len(existing_vals) >= 2:
-                            existing_vals = existing_vals[:1]
-                new_values = ", ".join(existing_vals)
-                line = f"{prefix}{new_values}\n"
-                break
-            new_lines.append(line)
-
+        with open(filename, "r") as f:
+            text = f.read()
         with open(tmp_file, "w") as f:
-            f.writelines(new_lines)
+            f.write(parsing.rewrite_header(text, kernels_config))
         saved_copy = None
         if dump_path is not None:
             out_dir = os.path.dirname(os.path.abspath(dump_path))
@@ -340,9 +301,9 @@ class BenchmarkBackend:
         )
         if log_file:
             with open(log_file, "a") as f:
-                subprocess.run(root_command, shell=True, stdout=f, stderr=subprocess.STDOUT, check=True)
+                subprocess.run(root_command, shell=True, stdout=f, stderr=subprocess.STDOUT, check=True, env=self.env)
         else:
-            subprocess.run(root_command, shell=True, check=True)
+            subprocess.run(root_command, shell=True, check=True, env=self.env)
 
     def get_launch_bounds_from_param(self, kernel_name, filename):
         tmp_file = f"/tmp/{os.path.basename(filename)}"
@@ -378,62 +339,14 @@ class BenchmarkBackend:
             writer.writerows(rows)
 
     def _AMD_get_df_from_raw(self):
-        input_file = os.path.join(self.output_folder, 'times_raw.csv')
-        stats = pd.read_csv(input_file)
-        stats = stats[stats["Operation"] == "KernelExecution"]
-        stats = stats[["Kernel_Name", "Start_Timestamp", "Stop_Timestamp"]]
-        stats["Start_Timestamp"] = pd.to_numeric(stats["Start_Timestamp"], errors='coerce')
-        stats["Stop_Timestamp"] = pd.to_numeric(stats["Stop_Timestamp"], errors='coerce')
-        stats["DurationMs"] = (stats["Stop_Timestamp"] - stats["Start_Timestamp"]) / 1e6
-        stats.rename(columns={'Start_Timestamp': 'StartNs', 'Stop_Timestamp': 'EndNs'}, inplace=True)
-        return stats
+        return parsing.parse_amd_trace(os.path.join(self.output_folder, 'times_raw.csv'))
 
     def _NVIDIA_get_df_from_raw(self):
-        input_file = os.path.join(self.output_folder, 'times_raw.jsonl')
-        names = []
-        events = []
-        with open(input_file) as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    row = json.loads(line)
-                    if isinstance(row, dict):
-                        if row.get("table") == "StringIds":
-                            names.append(row)
-                        elif row.get("table") == "CUPTI_ACTIVITY_KIND_KERNEL":
-                            row["startNs"] = row.get("start")
-                            row["endNs"] = row.get("end")
-                            events.append(row)
-                except json.JSONDecodeError:
-                    print("Skipping malformed line:", line[:80])
-
-        names = pd.DataFrame(names)
-        events = pd.DataFrame(events)
-        merged = pd.merge(names, events, left_on="id", right_on="demangledName", how="inner")
-        merged = merged[["value", "startNs", "endNs"]]
-        merged["startNs"] = pd.to_numeric(merged["startNs"], errors='coerce')
-        merged["endNs"] = pd.to_numeric(merged["endNs"], errors='coerce')
-        merged["DurationMs"] = (merged["endNs"] - merged["startNs"]) / 1e6
-        merged.rename(columns={'value': 'Kernel_Name', 'startNs': 'StartNs', 'endNs': 'EndNs'}, inplace=True)
-        return merged
+        return parsing.parse_nvidia_trace(os.path.join(self.output_folder, 'times_raw.jsonl'))
 
     def _get_views(self):
-        kernel_stats = self._get_df_from_raw()
-        sorted_by_start = kernel_stats.sort_values(by="StartNs").reset_index(drop=True)
-        last_kernel = "krnl_GPUTPCCompressionGatherKernels_multiBlock"
-        indices = sorted_by_start.index[sorted_by_start["Kernel_Name"] == last_kernel].tolist()
-        boundaries = [-1] + indices + [len(sorted_by_start)]
-        views = []
-        for i in range(len(boundaries) - 1):
-            start = boundaries[i] + 1
-            end = boundaries[i+1] + 1
-            view = sorted_by_start.iloc[start:end]
-            if not view.empty:
-                views.append(view)
-        self.views = views
-        return views
+        self.views = parsing.split_events(self._get_df_from_raw())
+        return self.views
 
     def compute_kernel_mean_time(self, kernel_name, block_size, grid_size, dataset=None, write_to_csv=True):
         dataset = dataset or self.dataset
@@ -452,21 +365,8 @@ class BenchmarkBackend:
 
     def compute_step_mean_time(self, step_name, kernels_config, dataset=None, write_to_csv=True):
         dataset = dataset or self.dataset
-        subviews = []
-        durations = []
         self._get_views()
-        for view in self.views:
-            subview = view[view["Kernel_Name"].str.contains('|'.join(kernels_config.keys()))]
-            if not subview.empty:
-                subviews.append(subview)
-        for subview in subviews:
-            earliest_start = subview["StartNs"].min()
-            latest_stop = subview["EndNs"].max()
-            duration_ms = (latest_stop - earliest_start) / 1e6
-            durations.append(duration_ms)
-        data = np.array(durations)
-        mean = np.mean(data)
-        std_dev = np.std(data)
+        mean, std_dev = parsing.mean_std(parsing.step_durations_ms(self.views, kernels_config.keys()))
         if write_to_csv:
             output_file = os.path.join(self.output_folder, f'{step_name}_step_stats.csv')
             row = [[kernels_config, dataset, mean, std_dev]]
@@ -495,6 +395,13 @@ class BenchmarkBackend:
         return self.compute_step_mean_time(step_name, kernels_config, dataset)
 
     def get_sync_mean_time(self, dump=None, dataset=None):
+        wall_times_ms = self.get_sync_wall_times(dump=dump, dataset=dataset)
+        if wall_times_ms.size == 0:
+            return float('inf'), 0.0
+        return float(np.mean(wall_times_ms)), float(np.std(wall_times_ms))
+
+    def get_sync_wall_times(self, dump=None, dataset=None):
+        """Run `ca` once without profiler and return the per-event wall times (ms) it prints."""
         dataset = dataset or self.dataset
         command = [
             "./ca", "-e", dataset, "--sync", "-g", "--gpuType", self.gpu_lang, "--memSize", str(self.vRAM), "--preloadEvents", "--RTCenable", "1"]
@@ -504,9 +411,10 @@ class BenchmarkBackend:
             command += ["--runs", str(self.num_runs)]
         if dump:
             command += ["--RTCTECHloadLaunchBoundsFromFile", dump]
-        timeout = 30 + 45 * self.num_runs  # stall timeout check
+        # stall timeout check: RTC compilation (no cache here) + per event/run budget
+        timeout = 120 + 60 * (self.num_events if self.num_events and self.num_events > 0 else self.num_runs)
         try:
-            result = subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=True)
+            result = subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=True, env=self.env)
             output = result.stdout
         except subprocess.TimeoutExpired:
             with open(self.benchmark_backend_log, 'a') as f:
@@ -519,13 +427,7 @@ class BenchmarkBackend:
         
         with open(self.benchmark_backend_log, 'a') as f:
             f.write(output)
-
-        wall_times = re.findall(r"Total Wall Time:\s+([0-9]+) us", output)
-        wall_times = [int(x) for x in wall_times]
-        if not wall_times:
-            return float('inf'), 0.0
-        wall_times_ms = np.array(wall_times) / 1000.0
-        return np.mean(wall_times_ms), np.std(wall_times_ms)
+        return parsing.parse_wall_times_ms(output)
 
     def get_step_mean_time_no_RTC(self, step_name, kernels_config, arch, dataset=None, filename="src/GPU/GPUTracking/Definitions/Parameters/GPUParameters.csv"):
         try:

@@ -5,11 +5,15 @@ from typing import Optional
 import math
 
 class StepTuner:
-    def __init__(self, name: str, tune_config: dict, backend, output_dir: str, startup: int):
+    def __init__(self, name: str, tune_config: dict, backend, output_dir: str, startup: int, storage="sqlite"):
+        """storage: "sqlite" (default) persists the study to <output_dir>/<name>.db;
+        None keeps it in memory; any other value is passed to Optuna as a storage URL."""
         self.name = name
         self.config = tune_config
         self.backend = backend
-        self.study = optuna.create_study(study_name=name, direction="minimize", sampler=optuna.samplers.TPESampler(n_startup_trials=startup, multivariate=True), storage=f"sqlite:///{output_dir}/{name}.db", load_if_exists=True)
+        if storage == "sqlite":
+            storage = f"sqlite:///{output_dir}/{name}.db"
+        self.study = optuna.create_study(study_name=name, direction="minimize", sampler=optuna.samplers.TPESampler(n_startup_trials=startup, multivariate=True), storage=storage, load_if_exists=True)
         self.trial = None
         self.params = {}   # param_name -> {block_size, blocks_per_sm}
         self.par_params = {}   # PAR_* -> value

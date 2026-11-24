@@ -1,0 +1,325 @@
+"""Environment for child processes (TUNER_ENV_SETUP): captured once, passed explicitly,
+never applied to the tuner's own interpreter."""
+import os
+import stat
+import subprocess
+
+import pytest
+
+from O2GPU_autotuner import environment
+from O2GPU_autotuner.benchmark_backend.benchmarkBackend import BenchmarkBackend
+
+
+@pytest.fixture
+def setup_script(tmp_path):
+    """A prepare.sh look-alike: prints noise, exports variables (one multi-line), sets
+    PYTHONHOME/PYTHONPATH like the ALICE environment, exports a bash function, uses `return`."""
+    script = tmp_path / "prepare.sh"
+    script.write_text(
+        'echo "noise on stdout"\n'
+        'echo "noise on stderr" >&2\n'
+        'export O2GPU_TEST_FOO=bar\n'
+        'export O2GPU_TEST_MULTI="line1\nline2"\n'
+        'export O2GPU_TEST_PATH_PREFIX="$PWD"\n'
+        'export PYTHONHOME=/broken/python/home\n'
+        'export PYTHONPATH=/broken/python/path\n'
+        'o2gpu_test_func() {\n  echo hi\n}\n'
+        'export -f o2gpu_test_func\n'
+        'return 0\n'
+    )
+    return script
+
+
+def executable(path, body="#!/bin/sh\nexit 0\n"):
+    path.write_text(body)
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return path
+
+
+# ---------------------------------------------------------------- capture_env
+
+def test_capture_exports_variables(setup_script):
+    env = environment.capture_env(f"source {setup_script}")
+    assert env["O2GPU_TEST_FOO"] == "bar"
+    assert env["O2GPU_TEST_MULTI"] == "line1\nline2"
+
+
+def test_capture_drops_python_configuration(setup_script):
+    env = environment.capture_env(f"source {setup_script}")
+    for var in ("PYTHONHOME", "PYTHONPATH", "PWD", "OLDPWD", "SHLVL", "_"):
+        assert var not in env
+
+
+def test_capture_keeps_exported_functions(setup_script):
+    env = environment.capture_env(f"source {setup_script}")
+    func = next(k for k in env if "o2gpu_test_func" in k)
+    assert "echo hi" in env[func]
+    out = subprocess.run(["bash", "-c", "o2gpu_test_func"], env=env, capture_output=True, text=True)
+    assert out.stdout.strip() == "hi"
+
+
+def test_capture_ignores_printed_noise(setup_script):
+    env = environment.capture_env(f"source {setup_script}")
+    printed = ("noise on stdout", "noise on stderr")
+    assert not any(p in k or p in v for k, v in env.items() for p in printed)
+
+
+def test_capture_runs_snippet_in_its_own_directory(setup_script, tmp_path):
+    other = tmp_path / "alice"
+    other.mkdir()
+    before = os.getcwd()
+    env = environment.capture_env(f"cd {other} && source {setup_script}")
+    assert env["O2GPU_TEST_PATH_PREFIX"] == str(other)   # prepare.sh uses `pwd`/sw
+    assert os.getcwd() == before
+
+
+def test_capture_does_not_touch_current_process(setup_script):
+    environment.capture_env(f"source {setup_script}")
+    assert "O2GPU_TEST_FOO" not in os.environ
+
+
+def test_capture_inherits_current_environment(monkeypatch):
+    monkeypatch.setenv("O2GPU_TEST_PARENT", "kept")
+    assert environment.capture_env("true")["O2GPU_TEST_PARENT"] == "kept"
+
+
+def test_capture_failing_setup_raises(tmp_path):
+    bad = tmp_path / "bad.sh"
+    bad.write_text('echo "aliBuild architecture failed" >&2\nreturn 4\n')
+    with pytest.raises(RuntimeError, match=r"exit 4[\s\S]*aliBuild architecture failed"):
+        environment.capture_env(f"source {bad}")
+
+
+def test_capture_failing_command_in_chain_raises(tmp_path):
+    with pytest.raises(RuntimeError, match="exit"):
+        environment.capture_env(f"cd {tmp_path / 'does-not-exist'} && true")
+
+
+def test_capture_timeout():
+    with pytest.raises(RuntimeError, match="timed out"):
+        environment.capture_env("sleep 5", timeout=0.5)
+
+
+def test_load_env_without_setup_inherits():
+    assert environment.load_env(None) is None
+    assert environment.load_env("") is None
+
+
+def test_load_env_with_setup(setup_script, capsys):
+    env = environment.load_env(f"source {setup_script}")
+    assert env["O2GPU_TEST_FOO"] == "bar"
+    assert "Environment loaded" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- backend passes it on
+
+def test_run_and_log_uses_given_env(tmp_path):
+    log = tmp_path / "global.log"
+    env = {"PATH": os.environ["PATH"], "O2GPU_TEST_FOO": "from-setup"}
+    BenchmarkBackend._run_and_log(["bash", "-c", "echo FOO=$O2GPU_TEST_FOO PYHOME=${PYTHONHOME:-unset}"],
+                                  str(log), str(tmp_path / "run.log"), env=env)
+    assert "FOO=from-setup PYHOME=unset" in log.read_text()
+
+
+def test_run_and_log_without_env_inherits(tmp_path, monkeypatch):
+    monkeypatch.setenv("O2GPU_TEST_FOO", "from-parent")
+    log = tmp_path / "global.log"
+    BenchmarkBackend._run_and_log(["bash", "-c", "echo FOO=$O2GPU_TEST_FOO"], str(log), str(tmp_path / "run.log"))
+    assert "FOO=from-parent" in log.read_text()
+
+
+def test_run_and_log_failure_keeps_output(tmp_path):
+    log = tmp_path / "global.log"
+    with pytest.raises(RuntimeError, match="return code 3"):
+        BenchmarkBackend._run_and_log(["bash", "-c", "echo before-crash; exit 3"], str(log), str(tmp_path / "run.log"))
+    assert "before-crash" in log.read_text() and "Benchmark crashed" in log.read_text()
+
+
+def test_vendor_detection_searches_env_path(tmp_path):
+    tools = tmp_path / "gpu-system" / "bin"
+    tools.mkdir(parents=True)
+    executable(tools / "rocm-smi")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert BenchmarkBackend._detect_GPUs_vendor(env={"PATH": str(tools)}) == "amd"
+    executable(tools / "nvidia-smi")
+    assert BenchmarkBackend._detect_GPUs_vendor(env={"PATH": str(tools)}) == "nvidia"
+    assert BenchmarkBackend._detect_GPUs_vendor(env={"PATH": str(empty)}) is None
+
+
+def test_profiler_check_uses_env(tmp_path):
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    executable(tools / "nsys")
+    BenchmarkBackend._detect_profiler("nsys", env={"PATH": str(tools)})
+    with pytest.raises(FileNotFoundError):
+        BenchmarkBackend._detect_profiler("nsys", env={"PATH": str(tmp_path)})
+
+
+# ---------------------------------------------------------------- automatic setup (TUNER_O2_DIR / CMake cache)
+
+def make_alice_tree(root, with_sw=True, with_prepare=True):
+    """Fake aliBuild layout: <root>/O2 (sources with prepare.sh), <root>/sw, and a standalone build
+    in <root>/standalone (ca installed there, CMake build in standalone/build)."""
+    o2 = root / "O2"
+    standalone_src = o2 / "GPU" / "GPUTracking" / "Standalone"
+    (standalone_src / "cmake").mkdir(parents=True)
+    if with_prepare:
+        # like the real script: sources sw/<arch>/... relative to the current directory
+        (standalone_src / "cmake" / "prepare.sh").write_text(
+            'source sw/arch/ROOT/latest/etc/profile.d/init.sh || return 1\n')
+    if with_sw:
+        init = root / "sw" / "arch" / "ROOT" / "latest" / "etc" / "profile.d"
+        init.mkdir(parents=True)
+        (init / "init.sh").write_text('export O2GPU_TEST_ROOTSYS="$PWD/sw/arch/ROOT"\nexport PYTHONHOME=/alice/python\n')
+    workdir = root / "standalone"
+    (workdir / "build").mkdir(parents=True)
+    executable(workdir / "ca")
+    return o2, standalone_src, workdir
+
+
+def write_cache(path, source_dir, key="GPUTrackingStandalone_SOURCE_DIR:STATIC"):
+    path.write_text(
+        "# This is the CMakeCache file.\n"
+        "//Value Computed by CMake\n"
+        "CMAKE_PROJECT_NAME:STATIC=GPUTrackingStandalone\n"
+        f"{key}={source_dir}\n"
+        "CMAKE_INSTALL_PREFIX:PATH=/somewhere\n"
+    )
+
+
+def test_find_o2_dir_in_build_subdir(tmp_path):
+    o2, src, workdir = make_alice_tree(tmp_path)
+    write_cache(workdir / "build" / "CMakeCache.txt", src)
+    assert environment.find_o2_dir_from_build(str(workdir)) == (str(o2), str(workdir / "build" / "CMakeCache.txt"))
+
+
+def test_find_o2_dir_in_workdir(tmp_path):
+    o2, src, workdir = make_alice_tree(tmp_path)
+    write_cache(workdir / "CMakeCache.txt", src)
+    assert environment.find_o2_dir_from_build(str(workdir))[0] == str(o2)
+
+
+def test_find_o2_dir_prefers_build_subdir(tmp_path):
+    o2, src, workdir = make_alice_tree(tmp_path)
+    write_cache(workdir / "build" / "CMakeCache.txt", src)
+    write_cache(workdir / "CMakeCache.txt", "/elsewhere/O2/GPU/GPUTracking/Standalone")
+    assert environment.find_o2_dir_from_build(str(workdir))[0] == str(o2)
+
+
+def test_find_o2_dir_falls_back_to_cmake_home_directory(tmp_path):
+    o2, src, workdir = make_alice_tree(tmp_path)
+    write_cache(workdir / "build" / "CMakeCache.txt", src, key="CMAKE_HOME_DIRECTORY:INTERNAL")
+    assert environment.find_o2_dir_from_build(str(workdir))[0] == str(o2)
+
+
+def test_find_o2_dir_ignores_unrelated_cmake_projects(tmp_path):
+    _, _, workdir = make_alice_tree(tmp_path)
+    write_cache(workdir / "build" / "CMakeCache.txt", "/some/other/project", key="CMAKE_HOME_DIRECTORY:INTERNAL")
+    assert environment.find_o2_dir_from_build(str(workdir)) == (None, None)
+
+
+def test_find_o2_dir_without_cache(tmp_path):
+    assert environment.find_o2_dir_from_build(str(tmp_path)) == (None, None)
+    assert environment.find_o2_dir_from_build(None) == (None, None)
+
+
+def test_setup_from_o2_dir_sources_from_parent_with_sw(tmp_path):
+    o2, _, _ = make_alice_tree(tmp_path)
+    setup = environment.setup_from_o2_dir(str(o2))
+    env = environment.capture_env(setup)
+    assert env["O2GPU_TEST_ROOTSYS"] == str(tmp_path / "sw" / "arch" / "ROOT")   # relative sw/ resolved from <root>
+    assert "PYTHONHOME" not in env
+
+
+def test_setup_from_o2_dir_quotes_paths(tmp_path):
+    root = tmp_path / "my alice"
+    root.mkdir()
+    o2, _, _ = make_alice_tree(root)
+    env = environment.capture_env(environment.setup_from_o2_dir(str(o2)))
+    assert env["O2GPU_TEST_ROOTSYS"] == str(root / "sw" / "arch" / "ROOT")
+
+
+def test_setup_from_o2_dir_missing_prepare(tmp_path):
+    o2, _, _ = make_alice_tree(tmp_path, with_prepare=False)
+    with pytest.raises(RuntimeError, match="prepare.sh not found"):
+        environment.setup_from_o2_dir(str(o2))
+
+
+def test_setup_from_o2_dir_missing_sw(tmp_path):
+    o2, _, _ = make_alice_tree(tmp_path, with_sw=False)
+    with pytest.raises(RuntimeError, match="No sw/ directory"):
+        environment.setup_from_o2_dir(str(o2))
+
+
+def test_resolve_explicit_wins(tmp_path, monkeypatch):
+    o2, src, workdir = make_alice_tree(tmp_path)
+    write_cache(workdir / "build" / "CMakeCache.txt", src)
+    monkeypatch.setenv("TUNER_ENV_SETUP", "from-env-var")
+    monkeypatch.setenv("TUNER_O2_DIR", str(o2))
+    assert environment.resolve_setup("from-cli", str(workdir))[0] == "from-cli"
+    assert environment.resolve_setup(None, str(workdir))[0] == "from-env-var"
+
+
+def test_resolve_o2_dir_variable(tmp_path, monkeypatch):
+    o2, _, workdir = make_alice_tree(tmp_path)          # no CMake cache: only TUNER_O2_DIR can work
+    monkeypatch.setenv("TUNER_O2_DIR", str(o2))
+    setup, origin = environment.resolve_setup(None, str(workdir))
+    assert setup == environment.setup_from_o2_dir(str(o2)) and "TUNER_O2_DIR" in origin
+
+
+def test_resolve_invalid_o2_dir_variable_raises(tmp_path, monkeypatch):
+    monkeypatch.setenv("TUNER_O2_DIR", str(tmp_path / "nope"))
+    with pytest.raises(RuntimeError, match="prepare.sh not found"):
+        environment.resolve_setup(None, None)
+
+
+def test_resolve_derives_from_cmake_cache(tmp_path):
+    o2, src, workdir = make_alice_tree(tmp_path)
+    write_cache(workdir / "build" / "CMakeCache.txt", src)
+    setup, origin = environment.resolve_setup(None, str(workdir))
+    assert setup == environment.setup_from_o2_dir(str(o2))
+    assert "CMakeCache.txt" in origin
+
+
+def test_resolve_unusable_derivation_warns_and_inherits(tmp_path, capsys):
+    o2, src, workdir = make_alice_tree(tmp_path, with_sw=False)
+    write_cache(workdir / "build" / "CMakeCache.txt", src)
+    assert environment.resolve_setup(None, str(workdir))[0] is None
+    assert "[WARNING] Could not derive" in capsys.readouterr().out
+
+
+def test_resolve_nothing_found_inherits(tmp_path):
+    setup, origin = environment.resolve_setup(None, str(tmp_path))
+    assert setup is None and "current environment" in origin
+
+
+@pytest.mark.parametrize("value", ["none", "NONE", " None "])
+def test_resolve_none_disables_even_if_derivable(tmp_path, monkeypatch, value):
+    o2, src, workdir = make_alice_tree(tmp_path)
+    write_cache(workdir / "build" / "CMakeCache.txt", src)
+    monkeypatch.setenv("TUNER_O2_DIR", str(o2))
+    assert environment.resolve_setup(value, str(workdir))[0] is None
+    monkeypatch.setenv("TUNER_ENV_SETUP", value)
+    assert environment.resolve_setup(None, str(workdir))[0] is None
+
+
+def test_resolve_and_load_end_to_end(tmp_path, capsys):
+    o2, src, workdir = make_alice_tree(tmp_path)
+    write_cache(workdir / "build" / "CMakeCache.txt", src)
+    env, setup = environment.resolve_and_load(None, str(workdir))
+    assert env["O2GPU_TEST_ROOTSYS"] == str(tmp_path / "sw" / "arch" / "ROOT")
+    assert setup == environment.setup_from_o2_dir(str(o2))
+    assert "derived from" in capsys.readouterr().out
+
+
+def test_resolve_and_load_failure_explains_override(tmp_path):
+    o2, src, workdir = make_alice_tree(tmp_path)
+    (src / "cmake" / "prepare.sh").write_text('echo "Error obtaining aliBuild architecture" >&2\nreturn 1\n')
+    write_cache(workdir / "build" / "CMakeCache.txt", src)
+    with pytest.raises(RuntimeError, match=r"aliBuild architecture[\s\S]*TUNER_ENV_SETUP=none"):
+        environment.resolve_and_load(None, str(workdir))
+
+
+def test_resolve_and_load_disabled():
+    assert environment.resolve_and_load("none", None) == (None, None)

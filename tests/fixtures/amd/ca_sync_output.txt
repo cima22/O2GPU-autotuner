@@ -1,0 +1,33 @@
+Enabling API Tracing
+Cache file content outdated (launch bounds)
+Starting HIP RTC Compilation
+RTC Compilation finished (21.805911 seconds)
+Storing RTC compilation result in cache file
+HIP Initialisation successfull (Device 0: AMD Instinct MI100 (Frequency 1502000, Cores 120), 15000000000 / 15000000000 bytes host / global memory, Stack frame 8192, Constant memory 25847)
+GPU Tracker initialization successfull
+Rescaling buffer size limits from 20500000000 to 15000000000 bytes of memory (factor 0.731707)
+Using random seed 1558791796
+Preloading events 0 1 2
+Processing Event 0
+Event has 227301 8kb TPC ZS pages (version 4), 774406950 digits
+Results File: "/path/to/hip_api_trace_times_raw.csv"
+Results File: "/path/to/hcc_ops_trace_times_raw.csv"
+Event has 81598819 TPC Clusters, 0 TRD Tracklets
+Output Tracks: 677703 (0 / 44635082 / 0 / 81598819 clusters (fitted / attached / adjacent / total) - O2 format)
+Total Wall Time:    4371630 us
+
+Processing Event 1
+Event has 259360 8kb TPC ZS pages (version 4), 905256117 digits
+Event has 94452868 TPC Clusters, 0 TRD Tracklets
+Output Tracks: 791906 (0 / 51634335 / 0 / 94452868 clusters (fitted / attached / adjacent / total) - O2 format)
+Total Wall Time:    5021780 us
+
+Processing Event 2
+Event has 261793 8kb TPC ZS pages (version 4), 909913500 digits
+Event has 95319707 TPC Clusters, 0 TRD Tracklets
+Output Tracks: 795665 (0 / 52582248 / 0 / 95319707 clusters (fitted / attached / adjacent / total) - O2 format)
+Total Wall Time:    5084702 us
+Total: 148851665 clusters, 2265274 tracks
+Maximum Memory Allocation: Host 3,290,562,560 / Device 7,829,640,704
+HIP Uninitialized
+Loaded params:

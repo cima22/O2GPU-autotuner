@@ -1,0 +1,110 @@
+"""Shared helpers: a scriptable fake backend and a synthetic trace builder.
+
+No test outside test_gpu_smoke.py needs a GPU, `ca`, ROOT or a profiler.
+"""
+from pathlib import Path
+
+import numpy as np
+import optuna
+import pandas as pd
+import pytest
+
+from O2GPU_autotuner.benchmark_backend.parsing import LAST_KERNEL, TRACE_COLUMNS
+
+optuna.logging.set_verbosity(optuna.logging.ERROR)
+
+REPO = Path(__file__).resolve().parents[1]
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+DEFAULT_HEADERS = sorted((REPO / "O2GPU_autotuner" / "defaults").glob("*.h"))
+
+
+class FakeBackend:
+    """Stands in for BenchmarkBackend. Failures are scripted per call:
+      rtc_plan     list consumed by rtc(): an exception instance raises, None succeeds
+      bench_fail   profile_benchmark() raises RuntimeError
+      detect       set returned by detectFailingKernels()
+      step_value   value returned by compute_step_mean_time()
+      wall_times   {dump_path: [array, array, ...]} consumed by get_sync_wall_times()
+    Every call is recorded in `calls`.
+    """
+
+    def __init__(self, vendor="nvidia", warp=32):
+        self.backend = vendor
+        self.warpSize = warp
+        self.GPUlimits = {"max_threads_per_sm": 2048, "max_threads_per_block": 1024, "max_blocks_per_sm": 32}
+        self.rtc_plan = []
+        self.bench_fail = False
+        self.detect = set()
+        self.step_value = 1.0
+        self.wall_times = {}
+        self.compiled_configs = []
+        self.written = []
+        self.calls = []
+        self.benchmarks = 0
+        self.dataset = None
+        self.num_events = None
+
+    def update_param_file(self, kernels_config, filename, modified_header_path=None, dump_path=None, log_file=None):
+        self.calls.append(("update_param_file", dict(kernels_config)))
+        self.compiled_configs.append(dict(kernels_config))
+        for path in (modified_header_path, dump_path):
+            if path:
+                Path(path).write_text(repr(sorted(kernels_config.items())))
+                self.written.append(path)
+
+    def rtc(self, dump=None, rtc_cache=True, log_file=None):
+        self.calls.append(("rtc",))
+        err = self.rtc_plan.pop(0) if self.rtc_plan else None
+        if err is not None:
+            raise err
+
+    def detectFailingKernels(self, log_file):
+        return set(self.detect)
+
+    def profile_benchmark(self, *args, **kwargs):
+        self.calls.append(("profile_benchmark",))
+        self.benchmarks += 1
+        if self.bench_fail:
+            raise RuntimeError("Benchmark crashed with return code 139")
+
+    def compute_step_mean_time(self, step_name, kernels_config, dataset=None, write_to_csv=True):
+        return self.step_value, 0.0
+
+    def get_sync_wall_times(self, dump=None, dataset=None):
+        self.calls.append(("get_sync_wall_times", dump))
+        queue = self.wall_times.get(dump)
+        if not queue:
+            return np.array([100.0])
+        return np.asarray(queue.pop(0), dtype=float)
+
+
+@pytest.fixture
+def fake_backend():
+    return FakeBackend()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_tuner_environment(request, monkeypatch):
+    """Unit tests must not depend on the user's TUNER_ENV_SETUP / TUNER_O2_DIR / TUNER_WORKDIR
+    (typically exported in the shell running pytest). The GPU smoke test needs them, so it is exempt."""
+    if request.node.get_closest_marker("gpu"):
+        return
+    for var in ("TUNER_ENV_SETUP", "TUNER_O2_DIR"):
+        monkeypatch.delenv(var, raising=False)
+
+
+def make_trace(rows):
+    """rows: iterable of (kernel_name, start_ns, end_ns) -> normalized kernel table."""
+    df = pd.DataFrame(list(rows), columns=["Kernel_Name", "StartNs", "EndNs"])
+    df["DurationMs"] = (df["EndNs"] - df["StartNs"]) / 1e6
+    return df[TRACE_COLUMNS]
+
+
+def event_rows(t0, kernels):
+    """kernels: list of (short_name, start_offset_ms, end_offset_ms); appends the delimiter
+    right after the last kernel. Returns rows for make_trace."""
+    ms = 1_000_000
+    rows = [(f"krnl_GPUTPC{name}", t0 + int(s * ms), t0 + int(e * ms)) for name, s, e in kernels]
+    last_end = max(r[2] for r in rows)
+    rows.append((LAST_KERNEL, last_end + ms, last_end + 2 * ms))
+    return rows

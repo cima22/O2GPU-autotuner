@@ -1,16 +1,24 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "O2GPU-autotuner"
 version = "0.2.0"
 description = "GPU autotuner for O2"
 authors = [{name = "Gabriele Cimador"}]
-requires-python = ">=3.8"
+requires-python = ">=3.9"
 
 dependencies = [
     "optuna",
     "numpy",
     "pandas",
-    "pyyaml"
+    "pyyaml",
+    "scipy>=1.11"
 ]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
 
 [project.scripts]
 o2gpu-tune = "O2GPU_autotuner.tune:main"
@@ -19,3 +27,9 @@ o2gpu-analyze = "O2GPU_autotuner.analyze:main"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["O2GPU_autotuner*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-m 'not gpu'"
+markers = ["gpu: needs a GPU, ./ca and a dataset (opt-in: pytest -m gpu)"]

@@ -1,0 +1,28 @@
+
+Warning in <UnknownClass::SetDisplay>: DISPLAY not set, setting it to HOST:0.0
+/tmp/o2cagpu_rtc_3259335_1799005745_5.hip:29892:93: error: local memory (115216) exceeds limit (65536) in 'krnl_GPUTPCTrackletSelector'
+ 29892 | extern "C" {__attribute__((global)) void __launch_bounds__(GPUCA_LB_GPUTPCTrackletSelector) krnl_GPUTPCTrackletSelector( int32_t _iSector_internal ) { __attribute__((shared)) typename GPUTPCTrackletSelector::GPUSharedMemory smem; GPUTPCTrackletSelector::template Thread<GPUTPCTrackletSelector::defaultKernel>((gridDim.x), (blockDim.x), (blockIdx.x), (threadIdx.x), smem, GPUTPCTrackletSelector::Processor((gGPUConstantMemBuffer.v))[_iSector_internal] ); }}
+       |                                                                                             ^
+1 error generated when compiling for gfx908.
+/tmp/o2cagpu_rtc_3259335_1799005745_0.hip:29892:93: error: local memory (86288) exceeds limit (65536) in 'krnl_GPUTPCNeighboursFinder'
+ 29892 | extern "C" {__attribute__((global)) void __launch_bounds__(GPUCA_LB_GPUTPCNeighboursFinder) krnl_GPUTPCNeighboursFinder( int32_t _iSector_internal ) { __attribute__((shared)) typename GPUTPCNeighboursFinder::GPUSharedMemory smem; GPUTPCNeighboursFinder::template Thread<GPUTPCNeighboursFinder::defaultKernel>((gridDim.x), (blockDim.x), (blockIdx.x), (threadIdx.x), smem, GPUTPCNeighboursFinder::Processor((gGPUConstantMemBuffer.v))[_iSector_internal] ); }}
+       |                                                                                             ^
+1 error generated when compiling for gfx908.
+terminate called after throwing an instance of 'std::runtime_error'
+  what():  Error during HIP compilation
+/usr/bin/rocprofv2: line 335: 3259335 Aborted                 (core dumped) LD_PRELOAD=$LD_PRELOAD "${@}"
+ERROR: Benchmark crashed. Return code: 134
+Loaded params:
+#define GPUCA_LB_GPUTPCNeighboursFinder 896, 1
+#define GPUCA_LB_GPUTPCNeighboursCleaner 960, 7
+#define GPUCA_LB_GPUTPCStartHitsFinder 448, 3
+#define GPUCA_LB_GPUTPCStartHitsSorter 896, 3
+#define GPUCA_LB_GPUTPCTrackletConstructor 192, 2
+#define GPUCA_LB_GPUTPCTrackletSelector 960, 10
+#define GPUCA_LB_GPUMemClean16 256, 1
+#define GPUCA_LB_GPUitoa 256, 1
+#define GPUCA_LB_GPUTPCExtrapolationTracking 640, 1
+#define GPUCA_LB_GPUTPCCreateTrackingData 1024, 6
+#define GPUCA_LB_GPUTPCCreateOccupancyMap_fill 256
+#define GPUCA_LB_GPUTPCCreateOccupancyMap_fold 256
+#define GPUCA_LB_GPUTPCGMMergerTrackFit 128, 1
