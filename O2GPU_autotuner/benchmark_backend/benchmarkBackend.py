@@ -13,8 +13,27 @@ import json
 from pathlib import Path
 import re
 import tempfile
+from datetime import datetime
 
 from O2GPU_autotuner.benchmark_backend import parsing
+
+def _describe_failure(error):
+    """Short reason for a failed subprocess (not the whole command, which can be a long shell snippet)."""
+    if isinstance(error, subprocess.CalledProcessError):
+        return f"exit status {error.returncode}"
+    if isinstance(error, subprocess.TimeoutExpired):
+        return f"timed out after {error.timeout} s"
+    return str(error)
+
+
+def _stderr_tail(error, lines=5):
+    """The last lines of a failed subprocess' stderr, formatted for a warning (empty when there is none)."""
+    stderr = getattr(error, "stderr", None)
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode(errors="replace")
+    tail = (stderr or "").strip().splitlines()[-lines:]
+    return "".join("\n    " + line for line in tail)
+
 
 class BenchmarkBackend:
     def __init__(self, output_folder, backend="auto", debug=False, num_runs=3, env=None):
@@ -36,8 +55,8 @@ class BenchmarkBackend:
         if os.path.exists("rtccache"):
             shutil.rmtree("rtccache", ignore_errors=True)
         if self.backend not in ["amd", "nvidia"]:
-            print("Warning: Unsupported or unknown GPU backend detected")
-            return
+            raise RuntimeError(f"Unknown GPU backend {self.backend!r}: could not detect the GPU vendor (see the warnings above). "
+                               "Pass --backend amd or --backend nvidia to set it explicitly.")
         if self.backend == "amd":
             self.profiler = "rocprofv2"
             self.profiler_options = ["--hip-activity",  "-o", "times_raw", "-d", f"{self.output_folder}"]
@@ -66,97 +85,91 @@ class BenchmarkBackend:
         """shutil.which, but searching the PATH of `env` (the environment the program will run in)."""
         return shutil.which(program, path=(env or os.environ).get("PATH"))
 
+    PCI_VENDORS = {"0x10de": "nvidia", "0x1002": "amd"}
+
     @staticmethod
-    def _detect_GPUs_vendor(debug=False, env=None):
-        if BenchmarkBackend._which("nvidia-smi", env):
+    def _vendors_from_sysfs(drm_root="/sys/class/drm"):
+        """GPU vendors from the PCI vendor ids of the DRM devices. Needs no external program, so no environment."""
+        vendors = set()
+        for vfile in glob.glob(os.path.join(drm_root, "card*", "device", "vendor")):
             try:
-                subprocess.run(["nvidia-smi"], capture_output=True, text=True, check=True, env=env)
-                if debug:
-                    print("Detected NVIDIA GPU(s)")
-                return "nvidia"
-            except subprocess.CalledProcessError:
-                print("nvidia-smi found but not working properly.")
-        if BenchmarkBackend._which("rocm-smi", env):
+                with open(vfile) as f:
+                    vendor = BenchmarkBackend.PCI_VENDORS.get(f.read().strip().lower())
+            except OSError:
+                continue
+            if vendor:
+                vendors.add(vendor)
+        return vendors
+
+    @staticmethod
+    def _vendor_from_smi(env=None):
+        """The vendor whose management tool (nvidia-smi, rocm-smi) runs successfully in `env`, else None."""
+        for vendor, tool in (("nvidia", "nvidia-smi"), ("amd", "rocm-smi")):
+            if not BenchmarkBackend._which(tool, env):
+                continue
             try:
-                subprocess.run(["rocm-smi"], capture_output=True, text=True, check=True, env=env)
-                if debug:
-                    print("Detected AMD GPU(s)")
-                return "amd"
-            except subprocess.CalledProcessError:
-                print("rocm-smi found but not working properly.")
+                subprocess.run([tool], capture_output=True, text=True, check=True, env=env, timeout=120)
+                return vendor
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
+                where = "the prepared environment" if env is not None else "the tuner's environment"
+                print(f"[WARN] {tool} found but failed in {where}: {_describe_failure(e)}{_stderr_tail(e)}")
         return None
 
-    #@staticmethod
-    #def _detect_GPUs_vendor():
-    #        "0x10de": "nvidia",
-    #    VENDOR_MAP = {
-    #        "0x1002": "amd",
-    #        "0x8086": "intel",
-    #    }
-    #    vendors = []
-    #    for vfile in glob.glob("/sys/class/drm/card*/device/vendor"):
-    #        if not os.access(vfile, os.R_OK):
-    #            continue
-    #        try:
-    #            with open(vfile) as f:
-    #                vid = f.read().strip().lower()
-    #            if vid in VENDOR_MAP:
-    #                vendors.append(VENDOR_MAP[vid])
-    #            else:
-    #                vendors.append(f"unknown({vid})")
-    #        except Exception as e:
-    #            print(f"Skipping {vfile}: {e}")
-    #    
-    #    for vendor in ["nvidia", "amd"]:
-    #        if vendor in vendors:
-    #            print(f"Detected {vendor.upper()} GPU(s)")
-    #            return vendor
-    #    print("Detected multiple GPU vendors:", vendors)
-    #    print("Using the first one:", vendors[0])
-    #    return vendors[0]
-        
+    @staticmethod
+    def _detect_GPUs_vendor(debug=False, env=None, drm_root="/sys/class/drm"):
+        """The GPU vendor: from sysfs when unambiguous, else from nvidia-smi / rocm-smi. Those are system tools, so they
+        run in this process' environment first and only then in `env` (the prepared ALICE environment, where rocm-smi,
+        a Python script, would run with ALICE's python3)."""
+        vendors = BenchmarkBackend._vendors_from_sysfs(drm_root)
+        if len(vendors) == 1:
+            vendor = vendors.pop()
+        else:
+            vendor = BenchmarkBackend._vendor_from_smi(None)
+            if vendor is None and env is not None:
+                vendor = BenchmarkBackend._vendor_from_smi(env)
+        if debug and vendor:
+            print(f"Detected {vendor.upper()} GPU(s)")
+        return vendor
+
+    @staticmethod
+    def _device_query(cmd, env, what, parse, default):
+        """Run a device-query shell command and parse its output. On failure, warn with the error and return `default`."""
+        try:
+            result = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True, env=env, timeout=300)
+            return parse(result.stdout)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as e:
+            print(f"[WARN] Could not query the GPU's {what} ({_describe_failure(e)}); using the default {default}.{_stderr_tail(e)}")
+            return default
+
     @staticmethod
     def _AMD_get_warp_size(env=None):
         cmd = "echo '#include <hip/hip_runtime.h>\n#include <stdio.h>\nint main(){hipDeviceProp_t p;hipGetDeviceProperties(&p,0);printf(\"%d\\n\",p.warpSize);return 0;}' > /tmp/warp.cpp && hipcc /tmp/warp.cpp -o /tmp/warp && /tmp/warp"
-        try:
-            result = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True, env=env)
-            warp_size = int(result.stdout.strip())
-        except (subprocess.CalledProcessError, ValueError):
-            warp_size = 64
-        return warp_size
+        return BenchmarkBackend._device_query(cmd, env, 'warp size', lambda out: int(out.strip()), 64)
 
     @staticmethod
     def _AMD_get_number_of_compute_units(env=None):
         cmd = "rocminfo | grep -A15 'GPU' | grep 'Compute Unit' | head -n1 | awk '{print $3}'"
         cmd = "echo '#include <hip/hip_runtime.h>\n#include <stdio.h>\nint main(){hipDeviceProp_t p;hipGetDeviceProperties(&p,0);printf(\"%d\\n\",p.multiProcessorCount);return 0;}' > /tmp/sm.cpp && hipcc /tmp/sm.cpp -o /tmp/sm && /tmp/sm"
-        try:
-            result = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True, env=env)
-            nCU = int(result.stdout.strip())
-        except (subprocess.CalledProcessError, ValueError):
-            nCU = 1
-        return nCU
+        return BenchmarkBackend._device_query(cmd, env, 'number of compute units', lambda out: int(out.strip()), 1)
 
     @staticmethod
     def _AMD_get_max_threads_per_cu(env=None):
         cmd = "echo '#include <hip/hip_runtime.h>\n#include <stdio.h>\nint main(){hipDeviceProp_t p;hipGetDeviceProperties(&p,0);printf(\"%d\\n\",p.maxThreadsPerMultiProcessor);return 0;}' > /tmp/maxThreads.cpp && hipcc /tmp/maxThreads.cpp -o /tmp/maxThreads && /tmp/maxThreads"
-        try:
-            result = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True, env=env)
-            maxThreadsPerMultiProcessor = int(result.stdout.strip())
-        except (subprocess.CalledProcessError, ValueError):
-            maxThreadsPerMultiProcessor = 2560
-        return maxThreadsPerMultiProcessor
+        return BenchmarkBackend._device_query(cmd, env, 'max threads per CU', lambda out: int(out.strip()), 2560)
 
     @staticmethod
     def _AMD_get_sm_limits(env=None):
         cmd = ("echo -e '#include <hip/hip_runtime.h>\\n#include <stdio.h>\\nint main(){hipDeviceProp_t p;hipGetDeviceProperties(&p,0);"
             "printf(\"%d %d %d %d %d\\\\n\",p.maxThreadsPerMultiProcessor,p.maxThreadsPerBlock,p.regsPerMultiprocessor,p.sharedMemPerMultiprocessor,p.maxBlocksPerMultiProcessor);return 0;}' "
             "> /tmp/sm_limits.cpp && hipcc /tmp/sm_limits.cpp -o /tmp/sm_limits && /tmp/sm_limits")
-        try:
-            result = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True, env=env)
-            max_threads, max_threads_per_block, regs, shm, max_blocks = map(int, result.stdout.strip().split())
-        except (subprocess.CalledProcessError, ValueError):
-            max_threads, max_threads_per_block, regs, shm, max_blocks = 2048, 1024, 65536, 102400, 24
-        return {"max_threads_per_sm": max_threads, "max_threads_per_block": max_threads_per_block, "registers_per_sm": -1, "shared_mem_per_sm": shm, "max_blocks_per_sm": 24}
+        limits = BenchmarkBackend._device_query(cmd, env, 'SM limits', BenchmarkBackend._parse_sm_limits, {"max_threads_per_sm": 2048, "max_threads_per_block": 1024, "registers_per_sm": 65536, "shared_mem_per_sm": 102400, "max_blocks_per_sm": 24})
+        return {**limits, "registers_per_sm": -1, "max_blocks_per_sm": 24}   # as before: not taken from the device on AMD
+
+    @staticmethod
+    def _parse_sm_limits(out):
+        max_threads, max_threads_per_block, regs, shm, max_blocks = map(int, out.split())
+        return {"max_threads_per_sm": max_threads, "max_threads_per_block": max_threads_per_block,
+                "registers_per_sm": regs, "shared_mem_per_sm": shm, "max_blocks_per_sm": max_blocks}
 
     @staticmethod
     def _read_log(log_file):
@@ -176,34 +189,19 @@ class BenchmarkBackend:
     @staticmethod
     def _NVIDIA_get_number_of_streaming_multiprocessors(env=None):
         cmd = "echo '#include <cuda_runtime.h>\n#include <stdio.h>\nint main(){cudaDeviceProp p;cudaGetDeviceProperties(&p,0);printf(\"%d\\n\",p.multiProcessorCount);return 0;}' > /tmp/count_sm.cu && nvcc /tmp/count_sm.cu -o /tmp/count_sm && /tmp/count_sm"
-        try:
-            result = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True, env=env)
-            nSM = int(result.stdout.strip())
-        except (subprocess.CalledProcessError, ValueError):
-            nSM = 1
-        return nSM
+        return BenchmarkBackend._device_query(cmd, env, 'number of SMs', lambda out: int(out.strip()), 1)
     
     @staticmethod
     def _NVIDIA_get_max_threads_per_sm(env=None):
         cmd = "echo '#include <cuda_runtime.h>\n#include <stdio.h>\nint main(){cudaDeviceProp p;cudaGetDeviceProperties(&p,0);printf(\"%d\\n\",p.maxThreadsPerMultiProcessor);return 0;}' > /tmp/max_threads.cu && nvcc /tmp/max_threads.cu -o /tmp/max_threads && /tmp/max_threads"
-        try:
-            result = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True, env=env)
-            max_threads = int(result.stdout.strip())
-        except (subprocess.CalledProcessError, ValueError):
-            max_threads = 2048
-        return max_threads
+        return BenchmarkBackend._device_query(cmd, env, 'max threads per SM', lambda out: int(out.strip()), 2048)
 
     @staticmethod
     def _NVIDIA_get_sm_limits(env=None):
         cmd = ("echo '#include <cuda_runtime.h>\n#include <stdio.h>\nint main(){cudaDeviceProp p;cudaGetDeviceProperties(&p,0);"
             "printf(\"%d %d %d %d %d\\n\",p.maxThreadsPerMultiProcessor,p.maxThreadsPerBlock,p.regsPerMultiprocessor,p.sharedMemPerMultiprocessor,p.maxBlocksPerMultiProcessor);return 0;}' "
             "> /tmp/sm_limits.cu && nvcc /tmp/sm_limits.cu -o /tmp/sm_limits && /tmp/sm_limits")
-        try:
-            result = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True, env=env)
-            max_threads, max_threads_per_block, regs, shm, max_blocks = map(int, result.stdout.strip().split())
-        except (subprocess.CalledProcessError, ValueError):
-            max_threads, max_threads_per_block, regs, shm, max_blocks = 2048, 1024, 65536, 102400, 24
-        return {"max_threads_per_sm": max_threads, "max_threads_per_block": max_threads_per_block, "registers_per_sm": regs, "shared_mem_per_sm": shm, "max_blocks_per_sm": max_blocks}
+        return BenchmarkBackend._device_query(cmd, env, 'SM limits', BenchmarkBackend._parse_sm_limits, {"max_threads_per_sm": 2048, "max_threads_per_block": 1024, "registers_per_sm": 65536, "shared_mem_per_sm": 102400, "max_blocks_per_sm": 24})
 
     @staticmethod
     def _NVIDIA_detectFailingKernels(log_file):
@@ -238,13 +236,18 @@ class BenchmarkBackend:
             
     def rtc(self, dump=None, rtc_cache=True, log_file=None):
         """Run-time compile the kernels with the launch bounds in `dump`.
-        Raises RuntimeError / TimeoutError if compilation fails."""
+        Raises RuntimeError / TimeoutError if compilation fails.
+        `log_file` (default rtc.log) holds only this attempt's output, so the failing kernels can be read from it;
+        every attempt is also appended to rtc_history.log in the output folder."""
         rtc_log = log_file or os.path.join(self.output_folder, "rtc.log")
+        history = os.path.join(self.output_folder, "rtc_history.log")
         dump_path = dump or self.param_dump
         command = ["./ca", "--noEvents", "--sync", "-g", "--gpuType", self.gpu_lang, "--memSize", str(self.vRAM), "--RTCenable", "1", "--RTCTECHrunTest", "2", "--RTCTECHloadLaunchBoundsFromFile", dump_path]
         if rtc_cache:
             command += ["--RTCcacheOutput", "1"]
-        self._run_and_log(command, rtc_log, run_log_path=rtc_log, timeout=120, env=self.env)
+        with open(history, "a") as f:
+            f.write(f"\n===== RTC {datetime.now().isoformat(sep=' ', timespec='seconds')}: {' '.join(command)}\n")
+        self._run_and_log(command, history, run_log_path=rtc_log, timeout=120, env=self.env)
 
     def profile_benchmark(self, dataset=None, dump=None, RTC=True, run_log_file=None):
         self.dataset = dataset or self.dataset

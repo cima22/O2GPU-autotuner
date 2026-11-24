@@ -1,3 +1,4 @@
+import os
 import csv
 import shutil
 
@@ -215,7 +216,8 @@ def test_main_passes_tuning_environment_to_backend(make_workdir, tmp_path, monke
 
     assert analyze.main([str(workdir), "--repeats", "2", "--warmup", "0"], backend_factory=factory) in (0, 1)
     assert received["env"]["O2GPU_TEST_FOO"] == "bar"
-    assert "PYTHONHOME" not in received["env"]
+    assert received["env"]["PYTHONHOME"] == "/broken"   # children get the setup's environment unchanged
+    assert os.environ.get("PYTHONHOME") != "/broken"    # the tuner's own does not
 
 
 def test_main_failing_env_setup_stops_early(make_workdir, tmp_path, monkeypatch, capsys):

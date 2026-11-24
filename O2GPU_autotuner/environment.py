@@ -5,6 +5,10 @@ PYTHONPATH and LD_LIBRARY_PATH for ALICE's own Python, which breaks any other Py
 the same shell. Instead of running the tuner inside that environment, the tuner runs from a clean
 shell and captures the environment produced by a setup command once, then passes it explicitly
 to every child process. The tuner's own interpreter never sees it.
+
+PYTHONHOME/PYTHONPATH are kept in the captured copy: ALICE's python3 comes first on its PATH and
+cannot start without them, which breaks Python-script children such as rocm-smi. Children thus get
+exactly the environment they would get in a shell where prepare.sh was sourced.
 """
 import os
 import shlex
@@ -24,7 +28,7 @@ _MARKER = "__O2GPU_AUTOTUNER_ENV__"
 
 # Never handed to child processes: Python configuration of ALICE's interpreter (no child needs it,
 # and it breaks any other Python a child might start) and shell bookkeeping of the capture shell.
-DROPPED = ("PYTHONHOME", "PYTHONPATH", "PWD", "OLDPWD", "SHLVL", "_")
+DROPPED = ("PWD", "OLDPWD", "SHLVL", "_")   # shell bookkeeping of the capturing bash, meaningless for children
 
 
 def capture_env(setup, timeout=300):

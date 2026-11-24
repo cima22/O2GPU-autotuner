@@ -26,6 +26,14 @@ class Orchestrator:
             global_config.update(sTuner.get_flat_params())
         return global_config
 
+    @staticmethod
+    def _tail(path, lines=5):
+        try:
+            with open(path, errors="replace") as f:
+                return [l.rstrip() for l in f.read().strip().splitlines()[-lines:]]
+        except OSError:
+            return []
+
     def _active_tuners(self):
         return [s for s in self.steps if not s.bad_iteration]
 
@@ -66,7 +74,9 @@ class Orchestrator:
 
         bad_kernels = self.backend.detectFailingKernels(rtc_log)
         if not bad_kernels:
-            self._log("[WARN] Could not detect failing kernels, marking all as bad.")
+            self._log("[WARN] Could not detect failing kernels, marking all as bad. Last lines of rtc.log:")
+            for line in self._tail(rtc_log):
+                self._log(f"    {line}")
             self._mark_all_bad()
             return False
 

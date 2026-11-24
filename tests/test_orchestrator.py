@@ -127,3 +127,15 @@ def test_log_written(setup, tmp_path):
     orch.run_iteration()
     log = (tmp_path / "tune.log").read_text()
     assert "Benchmark failed" in log
+
+
+def test_unattributable_rtc_failure_shows_log_tail(setup, tmp_path):
+    # Regression: tune.log said only "return code -6"; the reason (wrong parameter header) was in rtc.log.
+    orch, tuners, be = setup
+    (tmp_path / "rtc.log").write_text("AMD_EUS_PER_CU not set in the parameters provided for the AMD GPU\n"
+                                      "terminate called after throwing an instance of 'std::exception'\n")
+    be.rtc_plan = [RuntimeError("Benchmark crashed with return code -6")]
+    be.detect = set()
+    orch.run_iteration()
+    log = (tmp_path / "tune.log").read_text()
+    assert "Last lines of rtc.log" in log and "AMD_EUS_PER_CU not set" in log

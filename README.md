@@ -20,7 +20,7 @@ o2gpu-analyze tuning_result_dir
 ## Detailed guide
 The tuner assumes that the repository has been cloned into the parent directory of the `standalone` directory that contains the `ca` executable. To personalize the execution, there are some environment variables that can be modified:
 - `TUNER_WORKDIR` to set the directory containing the `ca` executable.
-- `TUNER_PARAMETER_FILE` to set the parameter header file which will be used as base for the tuning. Default is `O2GPU_autotuner/defaults/defaultParamsNVIDIA.h`. For AMD cards, `O2GPU_autotuner/defaults/defaultParamsAMD.h` is present.
+- `TUNER_PARAMETER_FILE` to set the parameter header file which will be used as base for the tuning. By default, the header bundled for the detected GPU vendor is used: `O2GPU_autotuner/defaults/defaultParamsAMD.h` or `O2GPU_autotuner/defaults/defaultParamsNVIDIA.h`. On an AMD GPU, a header without `GPUCA_PAR_AMD_EUS_PER_CU` (i.e. an NVIDIA one) is rejected, because `ca` aborts with it.
 - `TUNER_DATASET` to set the tpc data dump to be used during tuning.
 - `TUNER_ENV_SETUP` to set the shell command that loads the environment of `ca`, or `none` (see below).
 - `TUNER_O2_DIR` to set the O2 checkout whose `prepare.sh` loads the environment of `ca` (see below).
@@ -28,7 +28,7 @@ The tuner assumes that the repository has been cloned into the parent directory 
 ### Environment for `ca`
 `ca`, `root`, the profilers and `hipcc`/`nvcc` need the O2 standalone environment, loaded with `GPU/GPUTracking/Standalone/cmake/prepare.sh` from the O2 checkout. That script also sets `PYTHONHOME`/`PYTHONPATH` for ALICE's own Python, which breaks any other Python started in the same shell, including this tool. Therefore, **do not source it in the shell where you run the tuner**: the tuner loads it by itself.
 
-At startup the tuner runs a setup command once in a separate bash shell and records the resulting environment (without `PYTHONHOME`/`PYTHONPATH`). That copy is passed to every program the tuner starts, and the tuner's own interpreter never uses it. The setup command is chosen as follows (the first that applies):
+At startup the tuner runs a setup command once in a separate bash shell and records the resulting environment, including the `PYTHONHOME`/`PYTHONPATH` that ALICE's own `python3` needs. That copy is passed to every program the tuner starts, and the tuner's own interpreter never uses it. The setup command is chosen as follows (the first that applies):
 1. `--env-setup` or `TUNER_ENV_SETUP`: any shell command, used as is. It runs in its own shell, so `cd` and `source` behave as in a terminal. The value `none` disables loading.
    ```bash
    export TUNER_ENV_SETUP='cd ~/alice && source O2/GPU/GPUTracking/Standalone/cmake/prepare.sh'
@@ -53,6 +53,7 @@ To run `ca` by hand without polluting your shell, use a subshell:
 - `--startup` to set the number of startup iterations to use. Will override the startup iterations computed by the time budget request.
 - `--time-budget` to set the desired duration of the tuning. Can be set like: minutes (30m), hours (1h), hours and minutes (2h30m), or hh:mm (1:30).
 - `--backend` to force a backend: `auto`, `nvidia`, `amd`.
+- `--parameter-file` to set the parameter header used as the base of the tuning (default: `$TUNER_PARAMETER_FILE`, else the bundled header of the detected GPU vendor).
 - `--env-setup` to set the command that loads the environment of `ca` (default: `$TUNER_ENV_SETUP`).
 
 ### Analyzing
@@ -138,13 +139,20 @@ A successful run ends with `N passed, 2 deselected, 2 xfailed`:
 | `test_orchestrator.py` | every failure path of a tuning iteration |
 | `test_analyze.py` | best-config extraction, interleaved validation, `o2gpu-analyze` end to end |
 | `test_comparison.py` | Welch's t-test wiring, verdicts, confidence-interval coverage |
-| `test_environment.py` | environment of `ca`: capture, `TUNER_ENV_SETUP` / `TUNER_O2_DIR` / CMake-cache derivation, use for child processes |
+| `test_environment.py` | environment of `ca`: capture, `TUNER_ENV_SETUP` / `TUNER_O2_DIR` / CMake-cache derivation, use for child processes; GPU vendor detection |
 
 The fixtures in `tests/fixtures` are real AMD traces and logs and synthetic NVIDIA ones; see `tests/fixtures/README.md`. To create a fixture from a new profiler output, use `tools/make_fixtures.py`.
+
+### Checking what the tuner detects on a GPU node
+To see what the tuner finds on a node, run this quick opt-in check from a clean shell. It reports the GPU vendor and model, where the GPU tools resolve in your environment and in the prepared one, the device limits it queries, and the profiler:
+```bash
+python3 -m pytest -m gpu -s tests/test_gpu_detect.py
+```
+It finds the environment of `ca` the same way `o2gpu-tune` does, so set `TUNER_WORKDIR` (or `TUNER_O2_DIR` / `TUNER_ENV_SETUP`) as you would for a tuning. It fails if no vendor is detected, if a device query falls back to a default value, or if the profiler doesn't run.
 
 ### End-to-end test on a GPU
 An opt-in smoke test runs a 2-trial tuning on 1 event and validates it with `o2gpu-analyze` (a few minutes). It needs a GPU, `ca` and a dataset. Run it from a clean shell as well: the environment of `ca` is found as described in [Environment for `ca`](#environment-for-ca).
 ```bash
 O2GPU_SMOKE_DATASET=<dataset> TUNER_WORKDIR=<dir containing ca> python3 -m pytest -m gpu
 ```
-On AMD GPUs also set `TUNER_PARAMETER_FILE=O2GPU_autotuner/defaults/defaultParamsAMD.h`. Without `O2GPU_SMOKE_DATASET` and `TUNER_WORKDIR` the GPU tests are skipped.
+Without `O2GPU_SMOKE_DATASET` and `TUNER_WORKDIR` the smoke test is skipped.

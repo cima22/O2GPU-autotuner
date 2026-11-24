@@ -44,10 +44,19 @@ def test_capture_exports_variables(setup_script):
     assert env["O2GPU_TEST_MULTI"] == "line1\nline2"
 
 
-def test_capture_drops_python_configuration(setup_script):
+def test_capture_drops_shell_bookkeeping(setup_script):
     env = environment.capture_env(f"source {setup_script}")
-    for var in ("PYTHONHOME", "PYTHONPATH", "PWD", "OLDPWD", "SHLVL", "_"):
+    for var in ("PWD", "OLDPWD", "SHLVL", "_"):
         assert var not in env
+
+
+def test_capture_keeps_python_configuration(setup_script, monkeypatch):
+    # Regression: dropping them left ALICE's python3 first on PATH but unable to start
+    # ("Fatal Python error: init_fs_encoding"), which broke rocm-smi in the prepared environment.
+    monkeypatch.delenv("PYTHONHOME", raising=False)
+    env = environment.capture_env(f"source {setup_script}")
+    assert env["PYTHONHOME"] == "/broken/python/home" and env["PYTHONPATH"] == "/broken/python/path"
+    assert "PYTHONHOME" not in os.environ, "the tuner's own environment must stay untouched"
 
 
 def test_capture_keeps_exported_functions(setup_script):
@@ -135,16 +144,78 @@ def test_run_and_log_failure_keeps_output(tmp_path):
     assert "before-crash" in log.read_text() and "Benchmark crashed" in log.read_text()
 
 
-def test_vendor_detection_searches_env_path(tmp_path):
+def test_vendor_from_smi_searches_env_path(tmp_path):
     tools = tmp_path / "gpu-system" / "bin"
     tools.mkdir(parents=True)
     executable(tools / "rocm-smi")
     empty = tmp_path / "empty"
     empty.mkdir()
-    assert BenchmarkBackend._detect_GPUs_vendor(env={"PATH": str(tools)}) == "amd"
+    assert BenchmarkBackend._vendor_from_smi(env={"PATH": str(tools)}) == "amd"
     executable(tools / "nvidia-smi")
-    assert BenchmarkBackend._detect_GPUs_vendor(env={"PATH": str(tools)}) == "nvidia"
-    assert BenchmarkBackend._detect_GPUs_vendor(env={"PATH": str(empty)}) is None
+    assert BenchmarkBackend._vendor_from_smi(env={"PATH": str(tools)}) == "nvidia"
+    assert BenchmarkBackend._vendor_from_smi(env={"PATH": str(empty)}) is None
+
+
+def test_vendor_from_smi_reports_failing_tool(tmp_path, capsys):
+    # Regression: rocm-smi (a Python script) failed in the ALICE environment and detection said only
+    # "found but not working properly", then the backend was left half-built.
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    executable(tools / "rocm-smi", "#!/bin/sh\necho 'Fatal Python error: init_fs_encoding' >&2; exit 1\n")
+    assert BenchmarkBackend._vendor_from_smi(env={"PATH": str(tools)}) is None
+    out = capsys.readouterr().out
+    assert "rocm-smi found but failed in the prepared environment" in out and "init_fs_encoding" in out
+
+
+def fake_drm(root, *vendor_ids):
+    for i, vid in enumerate(vendor_ids):
+        device = root / f"card{i}" / "device"
+        device.mkdir(parents=True)
+        (device / "vendor").write_text(vid + "\n")
+    return str(root)
+
+
+def test_vendors_from_sysfs(tmp_path):
+    assert BenchmarkBackend._vendors_from_sysfs(fake_drm(tmp_path / "a", "0x1002", "0x1002", "0x1a03")) == {"amd"}
+    assert BenchmarkBackend._vendors_from_sysfs(fake_drm(tmp_path / "n", "0x10de")) == {"nvidia"}
+    assert BenchmarkBackend._vendors_from_sysfs(str(tmp_path / "missing")) == set()
+
+
+def test_detection_prefers_sysfs_over_broken_smi(tmp_path, monkeypatch):
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    executable(tools / "rocm-smi", "#!/bin/sh\nexit 1\n")
+    monkeypatch.setenv("PATH", str(tools))
+    drm = fake_drm(tmp_path / "drm", "0x1002")
+    assert BenchmarkBackend._detect_GPUs_vendor(env={"PATH": str(tools)}, drm_root=drm) == "amd"
+
+
+def test_detection_tries_own_environment_before_prepared_one(tmp_path, monkeypatch):
+    system, prepared = tmp_path / "system", tmp_path / "prepared"
+    system.mkdir(); prepared.mkdir()
+    executable(system / "rocm-smi")                  # works with the system python3
+    executable(prepared / "rocm-smi", "#!/bin/sh\nexit 1\n")      # breaks with ALICE's python3
+    monkeypatch.setenv("PATH", str(system))
+    nodrm = str(tmp_path / "nodrm")
+    assert BenchmarkBackend._detect_GPUs_vendor(env={"PATH": str(prepared)}, drm_root=nodrm) == "amd"
+    monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
+    executable(prepared / "nvidia-smi")
+    assert BenchmarkBackend._detect_GPUs_vendor(env={"PATH": str(prepared)}, drm_root=nodrm) == "nvidia"
+    assert BenchmarkBackend._detect_GPUs_vendor(env={"PATH": str(tmp_path / "nothing")}, drm_root=nodrm) is None
+
+
+def test_unknown_vendor_is_an_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(BenchmarkBackend, "_detect_GPUs_vendor", staticmethod(lambda *a, **k: None))
+    with pytest.raises(RuntimeError, match="--backend amd or --backend nvidia"):
+        BenchmarkBackend(str(tmp_path / "out"))
+
+
+def test_device_query_warns_on_fallback(capsys):
+    assert BenchmarkBackend._device_query("echo 'hipcc: not found' >&2; exit 127", None, "warp size", int, 64) == 64
+    out = capsys.readouterr().out
+    assert "Could not query the GPU's warp size" in out and "hipcc: not found" in out
+    assert BenchmarkBackend._device_query("echo 32", None, "warp size", lambda o: int(o.strip()), 64) == 32
+    assert BenchmarkBackend._device_query("echo garbage", None, "warp size", lambda o: int(o.strip()), 64) == 64
 
 
 def test_profiler_check_uses_env(tmp_path):
@@ -229,7 +300,7 @@ def test_setup_from_o2_dir_sources_from_parent_with_sw(tmp_path):
     setup = environment.setup_from_o2_dir(str(o2))
     env = environment.capture_env(setup)
     assert env["O2GPU_TEST_ROOTSYS"] == str(tmp_path / "sw" / "arch" / "ROOT")   # relative sw/ resolved from <root>
-    assert "PYTHONHOME" not in env
+    assert env["PYTHONHOME"] == "/alice/python"
 
 
 def test_setup_from_o2_dir_quotes_paths(tmp_path):

@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from O2GPU_autotuner.benchmark_backend.benchmarkBackend import BenchmarkBackend
 from O2GPU_autotuner.benchmark_backend.parsing import (
@@ -69,3 +70,27 @@ def test_real_ca_output_wall_times():
 
 def test_no_wall_times():
     assert parse_wall_times_ms(RTC_OK).size == 0
+
+
+# ---------------------------------------------------------------- RTC logs
+
+def test_rtc_keeps_every_attempt_in_history(tmp_path, monkeypatch):
+    # Regression: rtc.log was rewritten on every compile and never copied anywhere, so only the last
+    # failure survived. rtc.log must still hold only the latest attempt: failing kernels are read from it.
+    monkeypatch.chdir(tmp_path)
+    ca = tmp_path / "ca"
+    ca.write_text('#!/bin/sh\nn=$(cat attempt 2>/dev/null || echo 0); n=$((n+1)); echo $n > attempt\n'
+                  'echo "error in attempt $n"; exit 1\n')
+    ca.chmod(0o755)
+    backend = object.__new__(BenchmarkBackend)   # no GPU detection
+    backend.output_folder, backend.env, backend.param_dump = str(tmp_path), None, "parameters.out"
+    backend.gpu_lang, backend.vRAM = "HIP", 1
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="return code 1"):
+            backend.rtc()
+    latest = (tmp_path / "rtc.log").read_text()
+    assert "attempt 2" in latest and "attempt 1" not in latest
+    history = (tmp_path / "rtc_history.log").read_text()
+    assert history.count("===== RTC ") == 2
+    assert history.index("error in attempt 1") < history.index("error in attempt 2")
+    assert history.count("Benchmark crashed") == 2

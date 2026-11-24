@@ -30,7 +30,29 @@ class TunerConfig:
 TUNE_SPACE_DIR = os.getenv("TUNE_SPACE_DIR", os.path.join(os.path.dirname(__file__), "tune_spaces"))
 TUNER_WORKDIR = os.getenv("TUNER_WORKDIR", os.path.join(os.path.dirname(__file__), "../../standalone"))
 TUNER_DATASET = os.getenv("TUNER_DATASET", "47kHz")
-TUNER_PARAMETER_FILE = os.getenv("TUNER_PARAMETER_FILE", os.path.join(os.path.dirname(__file__), "defaults", "defaultParamsNVIDIA.h"))
+TUNER_PARAMETER_FILE = os.getenv("TUNER_PARAMETER_FILE")   # None: the default header of the detected GPU vendor
+DEFAULTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "defaults")
+AMD_MARKER = "GPUCA_PAR_AMD_EUS_PER_CU"   # defined by AMD headers only; ca aborts on AMD GPUs without it
+
+
+def default_parameter_file(vendor):
+    return os.path.join(DEFAULTS_DIR, "defaultParamsAMD.h" if vendor == "amd" else "defaultParamsNVIDIA.h")
+
+
+def resolve_parameter_file(explicit, vendor):
+    """`explicit` (--parameter-file / TUNER_PARAMETER_FILE), else the default header of `vendor`.
+    Raises ValueError if the file is missing or is an NVIDIA header used on an AMD GPU."""
+    path = os.path.realpath(explicit) if explicit else default_parameter_file(vendor)
+    if not os.path.isfile(path):
+        raise ValueError(f"Parameter file not found: {path}")
+    with open(path, errors="replace") as f:
+        is_amd = AMD_MARKER in f.read()
+    if vendor == "amd" and not is_amd:
+        raise ValueError(f"{path} does not define {AMD_MARKER}, so it is not a parameter header for AMD GPUs "
+                         f"(ca aborts with it). Use an AMD header, e.g. {default_parameter_file('amd')}.")
+    if vendor == "nvidia" and is_amd:
+        print(f"[WARN] {path} defines {AMD_MARKER}: it looks like a parameter header for AMD GPUs, but the GPU is NVIDIA.")
+    return path
 OUTPUT_DIR_ENV = os.getenv("OUTPUT_DIR", os.path.join(os.getcwd(), "tuning_results"))
 
 def discover_steps(tune_space_dir):
@@ -62,10 +84,10 @@ def parse_time_budget(time_str):
         return int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60
     raise ValueError(f"Invalid time format: {time_str}")
 
-def estimate_iterations(backend, time_budget_sec):
+def estimate_iterations(backend, time_budget_sec, parameter_file):
     print("[INFO] Running empty iteration to estimate timing...")
     t0 = time.time()
-    backend.update_param_file({}, TUNER_PARAMETER_FILE, log_file="/tmp/empty_run.log")
+    backend.update_param_file({}, parameter_file, log_file="/tmp/empty_run.log")
     backend.rtc()
     backend.profile_benchmark()
     t1 = time.time()
@@ -96,6 +118,9 @@ def main():
     parser.add_argument("--startup", type=int, help="Override automatically computed number of startup iterations")
     parser.add_argument("--time-budget", default="30m", help="Time budget for tuning: minutes (30m), hours (1h), or hh:mm (1:30)")
     parser.add_argument("--backend", default="auto", help="Force a backend: auto, nvidia, amd")
+    parser.add_argument("--parameter-file", default=TUNER_PARAMETER_FILE,
+                        help="Parameter header used as the base of the tuning. Default: $TUNER_PARAMETER_FILE, "
+                             "else O2GPU_autotuner/defaults/defaultParams{AMD,NVIDIA}.h for the detected GPU vendor.")
     parser.add_argument("--env-setup", default=None,
                         help="Shell snippet preparing the environment for ca/root/profilers, e.g. "
                              "'cd ~/alice && source O2/GPU/GPUTracking/Standalone/cmake/prepare.sh', or 'none'. "
@@ -113,24 +138,32 @@ def main():
     output_dir = os.path.realpath(args.output)
     os.makedirs(output_dir, exist_ok=True)
     original_cwd = os.getcwd()
+    explicit_parameter_file = os.path.realpath(args.parameter_file) if args.parameter_file else None   # relative to the launch dir
+
+    os.chdir(TUNER_WORKDIR)
+    try:
+        backend = BenchmarkBackend(output_dir, backend=args.backend, env=child_env)
+        parameter_file = resolve_parameter_file(explicit_parameter_file, backend.backend)
+    except (RuntimeError, ValueError) as e:
+        print(f"[ERROR] {e}")
+        return 1
+    print(f"[INFO] GPU vendor: {backend.backend}, parameter file: {parameter_file}")
 
     config = TunerConfig(
-        output=os.path.realpath(args.output),
+        output=output_dir,
         dataset=str(args.dataset),
         nEvents=args.nEvents,
         trials=args.trials,
         startup=args.startup,
         time_budget=args.time_budget,
-        parameter_file=TUNER_PARAMETER_FILE,
-        backend=args.backend,
+        parameter_file=parameter_file,
+        backend=backend.backend,                        # the detected one, so analyze does not detect again
         env_setup=env_setup or environment.DISABLED,   # what was actually used, so analyze does the same
     )
     config_path = os.path.join(output_dir, "run_config.yaml")
     with open(config_path, "w") as f:
         yaml.safe_dump(asdict(config), f, sort_keys=False)
 
-    os.chdir(TUNER_WORKDIR)
-    backend = BenchmarkBackend(output_dir, backend=args.backend, env=child_env)
     dataset = str(args.dataset)
     backend.dataset = dataset
     if args.nEvents is not None:
@@ -143,11 +176,11 @@ def main():
         print(f"  - {s}")
 
     time_budget_sec = parse_time_budget(args.time_budget)
-    n_trials, startup = resolve_trials(args.trials, args.startup, lambda: estimate_iterations(backend, time_budget_sec))
+    n_trials, startup = resolve_trials(args.trials, args.startup, lambda: estimate_iterations(backend, time_budget_sec, parameter_file))
     print(f"[INFO] Running {n_trials} trials with {startup} startup trials.")
     
     step_tuners = {s: StepTuner(s, spaces[s], backend, output_dir, startup) for s in steps}
-    orchestrator = Orchestrator(output_dir, step_tuners, backend, TUNER_PARAMETER_FILE)
+    orchestrator = Orchestrator(output_dir, step_tuners, backend, parameter_file)
 
     for iteration in range(n_trials):
         print(f"\n========== iteration {iteration} / {n_trials} ==========")
