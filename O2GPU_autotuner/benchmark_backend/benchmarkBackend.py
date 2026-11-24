@@ -27,7 +27,6 @@ class BenchmarkBackend:
         self.debug = debug
         self.vRAM = 13000000000
         self.backend = backend if backend != "auto" else BenchmarkBackend._detect_GPUs_vendor(self.debug)
-        self._kernel_hw_stats_cache = {}
         if os.path.exists("rtccache"):
             shutil.rmtree("rtccache", ignore_errors=True)
         if self.backend not in ["amd", "nvidia"]:
@@ -42,7 +41,6 @@ class BenchmarkBackend:
             self.GPUlimits = BenchmarkBackend._AMD_get_sm_limits()
             self._get_df_from_raw = self._AMD_get_df_from_raw
             self.detectFailingKernels = self._AMD_detectFailingKernels
-            self.get_rtc_HW_stats = self._AMD_get_rtc_HW_stats
         if self.backend == "nvidia":
             self.profiler = "nsys"
             self.profiler_options = ["profile", "-o", f"{os.path.join(self.output_folder, 'report.nsys-rep')}", "--force-overwrite", "true"]
@@ -52,7 +50,6 @@ class BenchmarkBackend:
             self.GPUlimits = BenchmarkBackend._NVIDIA_get_sm_limits()
             self._get_df_from_raw = self._NVIDIA_get_df_from_raw
             self.detectFailingKernels = self._NVIDIA_detectFailingKernels
-            self.get_rtc_HW_stats = self._NVIDIA_get_rtc_HW_stats
         try:
             BenchmarkBackend._detect_profiler(self.profiler)
         except FileNotFoundError as e:
@@ -139,66 +136,6 @@ class BenchmarkBackend:
         return maxThreadsPerMultiProcessor
 
     @staticmethod
-    def _AMD_get_rtc_HW_stats(hip_files=None):
-        rocm_llvm = None
-        for candidate in ["/opt/rocm/llvm/bin", "/opt/rocm-6.0.0/llvm/bin", "/opt/rocm-5.7.0/llvm/bin"]:
-            if os.path.isdir(candidate):
-                rocm_llvm = candidate
-                break
-        if rocm_llvm is None:
-            try:
-                result = subprocess.run(["find", "/opt", "-name", "clang-offload-bundler", "-maxdepth", "6"], capture_output=True, text=True)
-                found = result.stdout.strip().splitlines()
-                if found:
-                    rocm_llvm = os.path.dirname(found[0])
-            except Exception:
-                return {}
-        if rocm_llvm is None:
-            return {}
-
-        bundler = os.path.join(rocm_llvm, "clang-offload-bundler")
-        readobj = os.path.join(rocm_llvm, "llvm-readobj")
-
-        if hip_files is None:
-            hip_files = glob.glob("/tmp/o2cagpu_rtc_*.o")
-        if not hip_files:
-            return {}
-
-        NUMERIC_FIELDS = re.compile(
-            r"\.(vgpr_count|sgpr_count|vgpr_spill_count|sgpr_spill_count"
-            r"|group_segment_fixed_size|private_segment_fixed_size"
-            r"|wavefront_size):\s+(\d+)"
-        )
-        stats = {}
-        for obj_path in hip_files:
-            try:
-                list_result = subprocess.run([bundler, "--type=o", "--list", "--input", obj_path], capture_output=True, text=True)
-                gpu_target = next((l.strip() for l in list_result.stdout.splitlines() if l.strip() and "host" not in l), None)
-                if gpu_target is None:
-                    continue
-                with tempfile.NamedTemporaryFile(suffix=".o", delete=False) as tmp:
-                    tmp_path = tmp.name
-                try:
-                    subprocess.run([bundler, "--type=o", f"--targets={gpu_target}", f"--output={tmp_path}", "--unbundle", f"--input={obj_path}"], capture_output=True, check=True)
-                    readobj_result = subprocess.run([readobj, "--notes", tmp_path], capture_output=True, text=True, check=True)
-                finally:
-                    os.unlink(tmp_path)
-            except subprocess.CalledProcessError:
-                continue
-            for block_text in re.split(r"^\s*-\s+(?=\.)", readobj_result.stdout, flags=re.MULTILINE):
-                m_name = re.search(r"\.name:\s+(krnl_GPUTPC\S+)", block_text)
-                if not m_name:
-                    continue
-                clean = m_name.group(1).replace("krnl_", "").replace("GPUTPC", "")
-                if clean in stats:
-                    continue
-                fields = {m.group(1): int(m.group(2)) for m in NUMERIC_FIELDS.finditer(block_text)}
-                if "vgpr_count" not in fields or "sgpr_count" not in fields:
-                    continue
-                stats[clean] = {"registers": fields.get("vgpr_count", 0), "sgprs": fields.get("sgpr_count", 0), "shared_memory": fields.get("group_segment_fixed_size", 0)}
-        return stats
-
-    @staticmethod
     def _AMD_get_sm_limits():
         cmd = ("echo -e '#include <hip/hip_runtime.h>\\n#include <stdio.h>\\nint main(){hipDeviceProp_t p;hipGetDeviceProperties(&p,0);"
             "printf(\"%d %d %d %d %d\\\\n\",p.maxThreadsPerMultiProcessor,p.maxThreadsPerBlock,p.regsPerMultiprocessor,p.sharedMemPerMultiprocessor,p.maxBlocksPerMultiProcessor);return 0;}' "
@@ -269,53 +206,6 @@ class BenchmarkBackend:
         return set(matches)
     
     @staticmethod
-    def _NVIDIA_get_compute_capability():
-        cmd = "echo '#include <cuda_runtime.h>\n#include <stdio.h>\nint main(){cudaDeviceProp p;cudaGetDeviceProperties(&p,0);printf(\"%d%d\\n\",p.major,p.minor);return 0;}' > /tmp/get_cc.cu && nvcc /tmp/get_cc.cu -o /tmp/get_cc && /tmp/get_cc"
-        try:
-            result = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True)
-            return result.stdout.strip()      
-        except (subprocess.CalledProcessError, ValueError):
-            return None
-
-    @staticmethod
-    def _NVIDIA_get_rtc_HW_stats(fatbin_files=None):
-        CC = BenchmarkBackend._NVIDIA_get_compute_capability()
-        arch = f"sm_{CC}" if CC else None
-        if fatbin_files is None:
-            fatbin_files = glob.glob("/tmp/o2cagpu_rtc_*.fatbin")
-        if not fatbin_files:
-            return {}
-        stats = {}
-        for fatbin_path in fatbin_files:
-            try:
-                result = subprocess.run(["cuobjdump", "--dump-resource-usage", fatbin_path], capture_output=True, text=True, check=True)
-            except subprocess.CalledProcessError:
-                continue
-            current_arch   = None
-            current_kernel = None
-            for line in result.stdout.splitlines():
-                m_arch = re.search(r"arch = (\S+)", line)
-                if m_arch:
-                    current_arch   = m_arch.group(1)
-                    current_kernel = None
-                    continue
-                m_func = re.search(r"Function (krnl_GPUTPC[^\s:]+)", line)
-                if m_func:
-                    if arch is None or current_arch == arch:
-                        raw_name = m_func.group(1)
-                        clean_name = (raw_name.replace("krnl_", "").replace("GPUTPC", "").rstrip(":"))
-                        current_kernel = clean_name
-                    else:
-                        current_kernel = None
-                    continue
-                if current_kernel is not None:
-                    m = re.search(r"REG:(\d+).*SHARED:(\d+)", line)
-                    if m:
-                        stats[current_kernel] = {"registers": int(m.group(1)), "shared_memory": int(m.group(2))}
-                        current_kernel = None
-        return stats
-
-    @staticmethod
     def _detect_profiler(profiler):
         try:
             subprocess.run([profiler, "--version"], capture_output=True, text=True, check=True)
@@ -339,19 +229,15 @@ class BenchmarkBackend:
             shutil.copyfileobj(run_f, global_f)
         return returncode
             
-    def rtc(self, dump=None, rtc_cache=True, return_stats=True, log_file=None):
+    def rtc(self, dump=None, rtc_cache=True, log_file=None):
+        """Run-time compile the kernels with the launch bounds in `dump`.
+        Raises RuntimeError / TimeoutError if compilation fails."""
         rtc_log = log_file or os.path.join(self.output_folder, "rtc.log")
         dump_path = dump or self.param_dump
         command = ["./ca", "--noEvents", "--sync", "-g", "--gpuType", self.gpu_lang, "--memSize", str(self.vRAM), "--RTCenable", "1", "--RTCTECHrunTest", "2", "--RTCTECHloadLaunchBoundsFromFile", dump_path]
         if rtc_cache:
             command += ["--RTCcacheOutput", "1"]
-        if return_stats:
-            command += ["--RTCTECHkeepTempFiles", "1"]
-            for f in glob.glob("/tmp/o2cagpu_rtc_*"):
-                os.remove(f)
         self._run_and_log(command, rtc_log, run_log_path=rtc_log, timeout=120)
-        if return_stats:
-            return self.get_rtc_HW_stats()
 
     def profile_benchmark(self, dataset=None, dump=None, RTC=True, run_log_file=None):
         self.dataset = dataset or self.dataset

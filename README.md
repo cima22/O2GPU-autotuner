@@ -28,7 +28,7 @@ The tuner assumes that the repository has been cloned into the parent directory 
 - `--nEvents` to set the number of events to be used in the dataset.
 - `--trials` to set the number of trials to use. Will override the trials computed by the time budget request.
 - `--startup` to set the number of startup iterations to use. Will override the startup iterations computed by the time budget request.
-- `--time-budget` to set the desired duration of the tuning. Can be set like: minutes (30m), hours (1h), or hh:mm (1:30).
+- `--time-budget` to set the desired duration of the tuning. Can be set like: minutes (30m), hours (1h), hours and minutes (2h30m), or hh:mm (1:30).
 - `--backend` to force a backend: `auto`, `nvidia`, `amd`.
 
 ### Analyzing

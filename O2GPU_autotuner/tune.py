@@ -48,18 +48,17 @@ def load_spaces(tune_space_dir, steps):
     return spaces
 
 def parse_time_budget(time_str):
+    """Accepts minutes (30, 30m), hours (1h), hours+minutes (2h30m) or hh:mm (1:30). Returns seconds."""
     time_str = time_str.strip().lower()
-    if re.match(r"^\d+$", time_str):
+    m = re.fullmatch(r"(\d+):(\d+)", time_str)
+    if m:
+        return int(m.group(1)) * 3600 + int(m.group(2)) * 60
+    if re.fullmatch(r"\d+", time_str):
         return int(time_str) * 60
-    elif time_str.endswith("m"):
-        return int(time_str[:-1]) * 60
-    elif time_str.endswith("h"):
-        return int(time_str[:-1]) * 3600
-    elif re.match(r"^\d+:\d+$", time_str):
-        h, m = map(int, time_str.split(":"))
-        return h * 3600 + m * 60
-    else:
-        raise ValueError(f"Invalid time format: {time_str}")
+    m = re.fullmatch(r"(?:(\d+)h)?(?:(\d+)m)?", time_str)
+    if m and (m.group(1) or m.group(2)):
+        return int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60
+    raise ValueError(f"Invalid time format: {time_str}")
 
 def estimate_iterations(backend, time_budget_sec):
     print("[INFO] Running empty iteration to estimate timing...")
@@ -71,9 +70,8 @@ def estimate_iterations(backend, time_budget_sec):
     iter_time = t1 - t0
     print(f"[INFO] Estimated iteration time: {iter_time:.2f}s")
     n_trials = max(1, int(time_budget_sec / iter_time))
-    n_startup = max(1, int(0.15 * n_trials))
-    print(f"[INFO] Total trials: {n_trials}, startup trials: {n_startup}")
-    return n_trials, n_startup
+    print(f"[INFO] Total trials: {n_trials}")
+    return n_trials
 
 def main():
     parser = argparse.ArgumentParser()
@@ -121,12 +119,12 @@ def main():
     if args.trials is not None:
         n_trials = args.trials
     else:
-        n_trials, startup = estimate_iterations(backend, time_budget_sec)
+        n_trials = estimate_iterations(backend, time_budget_sec)
     if args.startup is not None:
-        if args.startup >= n_trials:
-            print(f"[WARNING] Startup iterations ({args.startup}) >= total trials ({n_trials}), adjusting startup to {n_trials // 5}")
-            startup = n_trials // 5
         startup = args.startup
+        if startup >= n_trials:
+            startup = max(1, n_trials // 5)
+            print(f"[WARNING] Startup iterations ({args.startup}) >= total trials ({n_trials}), adjusting startup to {startup}")
     else:
         startup = max(1, int(0.15 * n_trials))
     print(f"[INFO] Running {n_trials} trials with {startup} startup trials.")
@@ -136,24 +134,4 @@ def main():
 
     for iteration in range(n_trials):
         print(f"\n========== iteration {iteration} / {n_trials} ==========")
-        
-        orchestrator.ask()
-        orchestrator.sample_params()
-
-        ok = orchestrator.rt_compile_for_HW_stats()
-        if not ok:
-            for sTuner in step_tuners.values():
-                sTuner.bad_iteration = True
-
-        success = orchestrator.run_with_full_bounds()
-        if not success:
-            for sTuner in step_tuners.values():
-                sTuner.bad_iteration = True
-        
-        timings = orchestrator.timings
-    
-        for sTuner in step_tuners.values():
-            value = timings.get(sTuner.name, float("inf"))
-            sTuner.tell(value)
-        
-        orchestrator.reset_bad_iterations()
+        orchestrator.run_iteration()

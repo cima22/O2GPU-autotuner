@@ -14,23 +14,35 @@ class StepTuner:
         self.params = {}   # param_name -> {block_size, blocks_per_sm}
         self.par_params = {}   # PAR_* -> value
         self.bad_iteration = False
+        self.pruned = False
         self.cache_block_size_limit = {}
 
     def ask(self):
         self.trial  = self.study.ask()
         self.params = {}
         self.par_params = {}
+        self.pruned = False
 
     def tell(self, value: float):
-        self.study.tell(self.trial, value)
+        if self.pruned:
+            self.study.tell(self.trial, state=optuna.trial.TrialState.PRUNED)
+        else:
+            self.study.tell(self.trial, value)
 
     def sample_params(self):
-        for param_name, spec in self.config.items():
-            if param_name.startswith("PAR_"):
-                self.par_params[param_name] = self._sample_par(param_name, spec)
-                continue
-            block_size, min_blocks_per_sm = self._sample_launch_bounds(param_name, spec)
-            self.params[param_name] = {"block_size": block_size, "blocks_per_sm": min_blocks_per_sm}
+        try:
+            for param_name, spec in self.config.items():
+                if param_name.startswith("PAR_"):
+                    self.par_params[param_name] = self._sample_par(param_name, spec)
+                    continue
+                block_size, min_blocks_per_sm = self._sample_launch_bounds(param_name, spec)
+                self.params[param_name] = {"block_size": block_size, "blocks_per_sm": min_blocks_per_sm}
+        except optuna.TrialPruned:
+            # No valid value left for some kernel: run this step with defaults and report PRUNED.
+            self.pruned = True
+            self.bad_iteration = True
+            self.params = {}
+            self.par_params = {}
 
     def get_flat_params(self) -> dict:
         merged = dict(self.par_params)
