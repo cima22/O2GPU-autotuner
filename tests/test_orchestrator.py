@@ -139,3 +139,56 @@ def test_unattributable_rtc_failure_shows_log_tail(setup, tmp_path):
     orch.run_iteration()
     log = (tmp_path / "tune.log").read_text()
     assert "Last lines of rtc.log" in log and "AMD_EUS_PER_CU not set" in log
+
+
+# ---------------------------------------------------------------- baseline (trial 0)
+
+DEFAULTS = {"tracklet": {"TrackletConstructor": {"block_size": 256, "blocks_per_sm": 2}, "PAR_X": 2},
+            "merger": {"GMMergerCollect": {"block_size": 128, "blocks_per_sm": 0}}}
+
+
+def test_baseline_benchmarks_the_defaults_once(setup):
+    orch, tuners, be = setup
+    be.step_value = 7.0
+    assert orch.run_baseline(DEFAULTS) == 2
+    assert be.compiled_configs == [{**DEFAULTS["tracklet"], **DEFAULTS["merger"]}] and be.benchmarks == 1
+    for name in SPACES:
+        trial = tuners[name].study.trials[0]
+        assert trial.number == 0 and trial.value == 7.0 and trial.user_attrs["baseline"]
+    orch.run_iteration()   # the tuning goes on as usual
+    assert all(len(t.study.trials) == 2 for t in tuners.values())
+
+
+def test_baseline_skipped_when_already_there(setup):
+    orch, tuners, be = setup
+    orch.run_baseline(DEFAULTS)
+    assert orch.run_baseline(DEFAULTS) == 0 and be.benchmarks == 1
+
+
+def test_baseline_only_for_steps_with_defaults(setup):
+    orch, tuners, be = setup
+    assert orch.run_baseline({"merger": DEFAULTS["merger"]}) == 1
+    assert be.compiled_configs == [DEFAULTS["merger"]]
+    assert tuners["tracklet"].study.trials == []
+
+
+@pytest.mark.parametrize("failure", ["rtc", "benchmark"])
+def test_baseline_failure_does_not_stop_the_tuning(setup, tmp_path, failure):
+    orch, tuners, be = setup
+    if failure == "rtc":
+        be.rtc_plan = [RuntimeError("RTC failed")]
+    else:
+        be.bench_fail = True
+    assert orch.run_baseline(DEFAULTS) == 0
+    assert all(t.study.trials == [] for t in tuners.values())
+    assert "[WARN] The default configuration failed" in (tmp_path / "tune.log").read_text()
+    be.bench_fail = False
+    orch.run_iteration()
+    assert all(last(tuners, n)[0] == TrialState.COMPLETE for n in SPACES)
+
+
+def test_baseline_without_time_is_not_recorded(setup):
+    orch, tuners, be = setup
+    be.step_value = float("nan")
+    assert orch.run_baseline(DEFAULTS) == 0
+    assert all(t.study.trials == [] for t in tuners.values())

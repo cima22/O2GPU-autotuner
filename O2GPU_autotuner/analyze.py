@@ -13,6 +13,7 @@ from scipy import stats as sps
 
 from O2GPU_autotuner.benchmark_backend.benchmarkBackend import BenchmarkBackend
 from O2GPU_autotuner import environment
+from O2GPU_autotuner.step_tuner import BASELINE_ATTR
 
 TUNER_WORKDIR = os.getenv("TUNER_WORKDIR", os.path.join(os.path.dirname(__file__), "../../standalone"))
 
@@ -146,13 +147,15 @@ def load_best_from_db(db_path):
 def reshape_config(flat_params, user_attrs):
     kernel_updates = {}
     macro_updates = {}
-    # macros still from params
+    # macros from params, or from user_attrs where the baseline trial stores the exact defaults
     for key, value in flat_params.items():
         if key.startswith("PAR_"):
             macro_updates[key] = value
     # everything else from user_attrs ONLY
     for key, value in user_attrs.items():
-        if key.endswith("_block_size"):
+        if key.startswith("PAR_"):
+            macro_updates[key] = value
+        elif key.endswith("_block_size"):
             kernel = key[:-len("_block_size")]
             kernel_updates.setdefault(kernel, {})["block_size"] = value
         elif key.endswith("_blocks_per_sm"):
@@ -183,12 +186,17 @@ def extract_best_configs(workdir):
         print(f"  study: {study_name}")
         print(f"  best value: {value}")
         print(f"  params: {params}")
-        print(f"  user attrs: {user_attrs}\n")
+        print(f"  user attrs: {user_attrs}")
+        if user_attrs.get(BASELINE_ATTR):
+            print("  -> the best trial is the default configuration: this step keeps its defaults")
+        print()
         for k, v in params.items():
             if k in merged_config:
                 print(f"[WARNING] Overwriting key: {k}")
             merged_config[k] = v
         for k, v in user_attrs.items():
+            if k == BASELINE_ATTR:
+                continue
             if k in merged_user_attrs:
                 print(f"[WARNING] Overwriting key: {k}")
             merged_user_attrs[k] = v

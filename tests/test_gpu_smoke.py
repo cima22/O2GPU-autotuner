@@ -41,7 +41,9 @@ def test_tuning_produces_studies(tuning_dir):
     for db in dbs:
         storage = f"sqlite:///{db}"
         name = optuna.study.get_all_study_summaries(storage)[0].study_name
-        assert len(optuna.load_study(study_name=name, storage=storage).trials) == 2
+        trials = optuna.load_study(study_name=name, storage=storage).trials
+        assert len(trials) == 3, f"{name}: expected the default configuration (trial 0) and 2 trials"
+        assert trials[0].user_attrs.get("baseline"), f"{name}: trial 0 is not the default configuration"
     assert (tuning_dir / "run_config.yaml").exists() and (tuning_dir / "tune.log").exists()
 
 

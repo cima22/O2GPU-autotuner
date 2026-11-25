@@ -10,7 +10,7 @@ authors = [{name = "Gabriele Cimador"}]
 requires-python = ">=3.9"
 
 dependencies = [
-    "optuna",
+    "optuna>=3.0",
     "numpy",
     "pandas",
     "pyyaml",

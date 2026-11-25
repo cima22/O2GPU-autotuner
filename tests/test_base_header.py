@@ -217,3 +217,53 @@ def test_generate_base_header_needs_o2_csv(tmp_path):
         tune.generate_base_header(PrintingBackend(PRINTED), str(tmp_path), str(tmp_path / "no-O2"))
     with pytest.raises(ValueError, match="O2 checkout unknown"):
         tune.generate_base_header(PrintingBackend(PRINTED), str(tmp_path), None)
+
+
+# ---------------------------------------------------------------- defaults of the tune spaces (baseline trial)
+
+def test_default_config_of_tune_spaces(generated, spaces):
+    configs = {}
+    for step, space in spaces.items():
+        config, problems = bh.default_config(generated[0], space)
+        assert problems == [] and set(config) == set(space), step
+        configs.update(config)
+    # ca's defaults on the MI50 (VEGA column of GPUParameters.csv), through the links where there are some
+    assert configs["NeighboursFinder"] == {"block_size": 960, "blocks_per_sm": 8}
+    assert configs["TrackletConstructor"] == {"block_size": 512, "blocks_per_sm": 10}
+    assert configs["GMMergerTrackFit"] == {"block_size": 64, "blocks_per_sm": 8}
+    assert configs["CFNoiseSuppression"] == {"block_size": 512, "blocks_per_sm": 0}
+    assert configs["CFDecodeZSDenseLink"] == {"block_size": 64, "blocks_per_sm": 16}
+    assert configs["PAR_CF_SCAN_WORKGROUP_SIZE"] == 512
+    assert configs["PAR_NEIGHBOURS_FINDER_UNROLL_GLOBAL"] == 2
+
+
+@pytest.mark.parametrize("vendor", ["amd", "nvidia"])
+def test_default_config_of_bundled_headers(vendor, spaces):
+    with open(tune.bundled_parameter_file(vendor)) as f:
+        text = f.read()
+    for step, space in spaces.items():
+        assert bh.default_config(text, space)[1] == [], step
+
+
+def test_default_config_compiles_to_the_defaults(generated, spaces):
+    """The baseline trial writes its config into the header: every value the compiler sees must stay the same."""
+    text = generated[0]
+    macros = [m for m, _ in bh.parse_defines(text)]
+    for step, space in spaces.items():
+        rewritten = rewrite_header(text, bh.default_config(text, space)[0])
+        changed = [m for m in macros if resolve(rewritten, m) != resolve(text, m)]
+        assert changed == [], step
+
+
+def test_default_config_reports_problems():
+    text = "#define GPUCA_LB_GPUTPCA 256, 2\n#define GPUCA_LB_GPUTPCB GPUCA_LB_GPUTPCA\n#define GPUCA_LB_GPUTPCC foo(3)\n" \
+           "#define GPUCA_PAR_X GPUCA_PAR_Y\n#define GPUCA_PAR_Y 4\n#define GPUCA_PAR_Z half\n"
+    config, problems = bh.default_config(text, {"A": {}, "B": {}, "C": {}, "D": {}, "PAR_X": {}, "PAR_Z": {}})
+    assert config == {"A": {"block_size": 256, "blocks_per_sm": 2}, "B": {"block_size": 256, "blocks_per_sm": 2},
+                      "PAR_X": 4, "PAR_Z": "half"}
+    assert problems == ["C: GPUCA_LB_GPUTPCC is 'foo(3)', not '<threads>[, <min blocks>]'", "D: no #define GPUCA_LB_GPUTPCD"]
+
+
+def test_link_cycle_stays_unresolved():
+    values = bh.resolved_defines("#define GPUCA_A GPUCA_B\n#define GPUCA_B GPUCA_A\n")
+    assert set(values.values()) <= {"GPUCA_A", "GPUCA_B"}

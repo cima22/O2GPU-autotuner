@@ -172,6 +172,48 @@ def missing_names(header_text, spaces):
     return problems
 
 
+def resolved_defines(header_text):
+    """{macro: value} of the header, a value that is just another macro replaced by that macro's value."""
+    values = {macro: value.strip() for macro, value in parse_defines(header_text)}
+
+    def resolve(value):
+        for _ in range(len(values)):   # bounded: a cycle of links ends unresolved
+            if value not in values:
+                break
+            value = values[value]
+        return value
+    return {macro: resolve(value) for macro, value in values.items()}
+
+
+def parse_launch_bounds(value):
+    """(threads, min blocks) of a launch-bound value "T", "T, B" or "T, B, forceBlocks" (B = 0 when absent),
+    or None if it is not numeric."""
+    parts = [p.strip() for p in value.split(",")]
+    if not 1 <= len(parts) <= 3 or not all(p.isdigit() for p in parts) or int(parts[0]) <= 0:
+        return None
+    return int(parts[0]), int(parts[1]) if len(parts) > 1 else 0
+
+
+def default_config(header_text, space):
+    """The values of a tune space in a header, as StepTuner samples them: (config, problems) with config
+    {kernel: {"block_size": T, "blocks_per_sm": B}, "PAR_X": value} and problems listing what is missing."""
+    values = resolved_defines(header_text)
+    config, problems = {}, []
+    for name in space or {}:
+        macro = macro_for(name)
+        value = values.get(macro)
+        if value is None:
+            problems.append(f"{name}: no #define {macro}")
+        elif name.startswith("PAR_"):
+            config[name] = int(value) if re.fullmatch(r"-?\d+", value) else value
+        elif parse_launch_bounds(value) is None:
+            problems.append(f"{name}: {macro} is '{value}', not '<threads>[, <min blocks>]'")
+        else:
+            threads, blocks = parse_launch_bounds(value)
+            config[name] = {"block_size": threads, "blocks_per_sm": blocks}
+    return config, problems
+
+
 def _name_for(macro):
     if macro.startswith("GPUCA_LB_GPUTPC"):
         return macro[len("GPUCA_LB_GPUTPC"):]

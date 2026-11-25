@@ -83,6 +83,28 @@ def test_reshape_rejects_incomplete_kernel():
         analyze.reshape_config({}, {"K_block_size": 128})
 
 
+def test_baseline_best_writes_the_exact_defaults(tmp_path, capsys):
+    """When no trial beats the default configuration (trial 0), analyze writes the defaults, also those outside the
+    search space (960, 8 asks for more blocks than fit; PAR 3 is not one of the values)."""
+    be = FakeBackend("amd", 64)
+    be.GPUlimits = {"max_threads_per_sm": 2560, "max_threads_per_block": 1024, "max_blocks_per_sm": 24}
+    defaults = {"tracklet": {"TrackletConstructor": {"block_size": 960, "blocks_per_sm": 8}, "TrackletSelector": {"block_size": 192, "blocks_per_sm": 0},
+                             "PAR_NEIGHBOURS_FINDER_UNROLL_GLOBAL": 3},
+                "merger": {"GMMergerCollect": {"block_size": 1024, "blocks_per_sm": 1}}}
+    for step, space in SPACES.items():
+        t = StepTuner(step, space, be, str(tmp_path), startup=2)
+        t.set_baseline(defaults[step])
+        t.record_baseline(10.0)
+        for i in range(3):
+            t.ask()
+            t.sample_params()
+            t.tell(20.0 + i)
+    params, attrs = analyze.extract_best_configs(str(tmp_path))
+    out = capsys.readouterr().out
+    assert out.count("the best trial is the default configuration") == 2 and "Overwriting" not in out
+    assert analyze.reshape_config(params, attrs) == {**defaults["tracklet"], **defaults["merger"]}
+
+
 # ---------------------------------------------------------------- interleaved measurement
 
 def test_measurement_order_is_abba():

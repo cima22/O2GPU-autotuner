@@ -1,8 +1,24 @@
 # step_tuner.py
 import optuna
-from dataclasses import dataclass, field
-from typing import Optional
+from optuna.distributions import CategoricalDistribution, FloatDistribution, IntDistribution
 import math
+
+BASELINE_ATTR = "baseline"   # user attribute of the trial holding the default configuration (see record_baseline)
+
+
+def closest_value(distribution, value):
+    """The value of `distribution` closest to `value` (`value` itself when the sampler can produce it)."""
+    if isinstance(distribution, CategoricalDistribution):
+        if value in distribution.choices:
+            return value
+        numeric = [c for c in distribution.choices if isinstance(c, (int, float)) and not isinstance(c, bool)]
+        if isinstance(value, (int, float)) and numeric:
+            return min(numeric, key=lambda c: abs(c - value))
+        return distribution.choices[0]
+    low, high, step = distribution.low, distribution.high, distribution.step
+    value = min(max(value, low), high)
+    return min(high, low + round((value - low) / step) * step)
+
 
 class StepTuner:
     def __init__(self, name: str, tune_config: dict, backend, output_dir: str, startup: int, storage="sqlite"):
@@ -60,18 +76,61 @@ class StepTuner:
     def best_trial(self):
         return self.study.best_trial
 
-    def _sample_par(self, param_name, spec):
+    # ------------------------------------------------------------ search space
+
+    def _par_distribution(self, param_name, spec):
+        warp = self.backend.warpSize
         if spec["type"] == "range":
-            return self.trial.suggest_int(param_name, spec["min"], spec["max"])
-        elif spec["type"] == "values":
-            return self.trial.suggest_categorical(param_name, spec["values"])
-        elif spec["type"] == "block_size_range":
+            return IntDistribution(spec["min"], spec["max"])
+        if spec["type"] == "values":
+            return CategoricalDistribution(spec["values"])
+        if spec["type"] == "block_size_range":
             effective_max = spec.get("max_value")
             if effective_max == "max_block_size":
                 effective_max = self.backend.GPUlimits["max_threads_per_block"]
-                if effective_max < spec["min"] * self.backend.warpSize:
+                if effective_max < spec["min"] * warp:
                     raise optuna.TrialPruned()
-            return self.trial.suggest_int(param_name, spec["min"] * self.backend.warpSize, effective_max, step=spec.get("step", 1) * self.backend.warpSize)
+            return IntDistribution(spec["min"] * warp, effective_max, step=spec.get("step", 1) * warp)
+        raise ValueError(f"Unknown type '{spec['type']}' for {param_name}")
+
+    def _block_size_distribution(self, param_name, bs_spec):
+        """Distribution of the block size of a kernel, or None for "single" (not sampled).
+        Raises optuna.TrialPruned when the block-size cap leaves no value."""
+        warp = self.backend.warpSize
+        cached_max = self.cache_block_size_limit.get(param_name)
+        if bs_spec["type"] == "single":
+            return None
+        if bs_spec["type"] == "range":
+            effective_max = bs_spec.get("max_value")
+            if effective_max == "max_block_size":
+                effective_max = int(self.backend.GPUlimits["max_threads_per_block"])
+            if cached_max is not None:
+                effective_max = min(effective_max, cached_max)
+            if effective_max < bs_spec["min"] * warp:
+                raise optuna.TrialPruned()
+            return IntDistribution(bs_spec["min"] * warp, effective_max, step=bs_spec.get("step", 1) * warp)
+        if bs_spec["type"] == "values":
+            warp_values = [v for v in bs_spec["values"] if v % warp == 0]
+            if cached_max is not None:
+                warp_values = [v for v in warp_values if v <= cached_max]
+            if not warp_values:
+                raise optuna.TrialPruned()
+            return CategoricalDistribution(warp_values)
+        raise ValueError(f"Unknown block_size type '{bs_spec['type']}' for {param_name}")
+
+    def _max_bpsm(self, block_size):
+        lim = self.backend.GPUlimits
+        return min(lim["max_threads_per_sm"] // block_size, lim["max_blocks_per_sm"])
+
+    # ------------------------------------------------------------ sampling
+
+    def _suggest(self, name, distribution):
+        if isinstance(distribution, IntDistribution):
+            return self.trial.suggest_int(name, distribution.low, distribution.high, step=distribution.step)
+        return self.trial.suggest_categorical(name, distribution.choices)
+
+    def _sample_par(self, param_name, spec):
+        return self._suggest(param_name, self._par_distribution(param_name, spec))
 
     def _register_kernel_attrs(self, param_name, block_size, blocks_per_sm=1, max_bpsm=1):
         self.trial.set_user_attr(f"{param_name}_block_size", block_size)
@@ -82,41 +141,64 @@ class StepTuner:
         bs_spec = spec.get("block_size")
         if bs_spec is None:
             raise ValueError(f"block_size not defined for {param_name}")
-        cached_max = self.cache_block_size_limit.get(param_name)
-        if bs_spec["type"] == "single":
+        distribution = self._block_size_distribution(param_name, bs_spec)
+        if distribution is None:
             block_size = bs_spec["values"][self.backend.backend]
-            block_size = (block_size // self.backend.warpSize) * self.backend.warpSize
-        elif bs_spec["type"] == "range":
-            effective_max = bs_spec.get("max_value")
-            if effective_max == "max_block_size":
-                effective_max = int(self.backend.GPUlimits["max_threads_per_block"])
-            if cached_max is not None:
-                effective_max = min(effective_max, cached_max)
-            if effective_max < bs_spec["min"] * self.backend.warpSize:
-                raise optuna.TrialPruned()
-            block_size = self.trial.suggest_int(f"{param_name}_block_size", bs_spec["min"] * self.backend.warpSize, effective_max, step=bs_spec.get("step", 1) * self.backend.warpSize)
-        elif bs_spec["type"] == "values":
-            warp_values = [v for v in bs_spec["values"] if v % self.backend.warpSize == 0]
-            if cached_max is not None:
-                warp_values = [v for v in warp_values if v <= cached_max]
-            if not warp_values:
-                raise optuna.TrialPruned()
-            block_size = self.trial.suggest_categorical(f"{param_name}_block_size", warp_values)
+        else:
+            block_size = self._suggest(f"{param_name}_block_size", distribution)
         block_size = (block_size // self.backend.warpSize) * self.backend.warpSize
         min_blocks_per_sm, max_bpsm = self._sample_kernel_bpsm(param_name, block_size)
         self._register_kernel_attrs(param_name, block_size, blocks_per_sm=min_blocks_per_sm, max_bpsm=max_bpsm)
         return block_size, min_blocks_per_sm
 
     def _sample_kernel_bpsm(self, param_name, block_size):
-        lim  = self.backend.GPUlimits
-        max_bpsm_threads = lim["max_threads_per_sm"] // block_size
-        max_bpsm_hw      = lim["max_blocks_per_sm"]
-        max_bpsm         = min(max_bpsm_threads, max_bpsm_hw)
+        max_bpsm = self._max_bpsm(block_size)
         if max_bpsm < 1:
             return None, None
         fraction = self.trial.suggest_float(f"{param_name}_blocks_per_sm_fraction", 0.0, 1.0)
-        blocks_per_sm = min(max_bpsm, int(math.floor(fraction * (max_bpsm + 1))));
+        blocks_per_sm = min(max_bpsm, int(math.floor(fraction * (max_bpsm + 1))))
         return blocks_per_sm, max_bpsm
+
+    # ------------------------------------------------------------ baseline (trial 0)
+
+    def has_baseline(self):
+        return any(t.user_attrs.get(BASELINE_ATTR) for t in self.study.get_trials(deepcopy=False))
+
+    def set_baseline(self, config):
+        """Use `config`, the default configuration of this step (base_header.default_config), for the next
+        compile and benchmark, outside any Optuna trial."""
+        self.trial = None
+        self.pruned = False
+        self.par_params = {k: v for k, v in config.items() if k.startswith("PAR_")}
+        self.params = {k: dict(v) for k, v in config.items() if not k.startswith("PAR_")}
+
+    def record_baseline(self, value):
+        """Add the configuration given to set_baseline, measured as `value`, to the study as a completed trial.
+        Its params are the closest values the sampler can produce: a default can be outside the search space, e.g.
+        AMD defaults asking for more min blocks per CU than fit (960, 8 on the MI50: at most 2 blocks of 960
+        threads). The user attributes hold the exact defaults, which o2gpu-analyze writes if this trial is the best."""
+        params, distributions, attrs = {}, {}, {BASELINE_ATTR: True}
+        for name, spec in self.config.items():
+            if name.startswith("PAR_"):
+                value_default = self.par_params[name]
+                distribution = self._par_distribution(name, spec)
+                params[name], distributions[name] = closest_value(distribution, value_default), distribution
+                attrs[name] = value_default
+                continue
+            block_size, blocks_per_sm = self.params[name]["block_size"], self.params[name]["blocks_per_sm"]
+            sampled_block_size = block_size
+            distribution = self._block_size_distribution(name, spec["block_size"])
+            if distribution is not None:
+                sampled_block_size = closest_value(distribution, block_size)
+                params[f"{name}_block_size"], distributions[f"{name}_block_size"] = sampled_block_size, distribution
+            max_bpsm = self._max_bpsm(sampled_block_size)
+            if max_bpsm >= 1:   # the fraction giving min(blocks_per_sm, max_bpsm) in _sample_kernel_bpsm
+                params[f"{name}_blocks_per_sm_fraction"] = (min(blocks_per_sm, max_bpsm) + 0.5) / (max_bpsm + 1)
+                distributions[f"{name}_blocks_per_sm_fraction"] = FloatDistribution(0.0, 1.0)
+            attrs.update({f"{name}_block_size": block_size, f"{name}_blocks_per_sm": blocks_per_sm,
+                          f"{name}_max_bpsm": self._max_bpsm(block_size)})
+        self.study.add_trial(optuna.trial.create_trial(params=params, distributions=distributions,
+                                                       user_attrs=attrs, value=value))
 
     def update_cache_block_size_limit(self, kernel_name):
         """`kernel_name` failed to compile with its current block size (e.g. local memory, which grows with the block

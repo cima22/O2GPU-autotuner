@@ -97,6 +97,18 @@ def generate_base_header(backend, output_dir, o2_dir):
     return path
 
 
+def step_defaults(header_text, spaces, steps):
+    """{step: default configuration} for the baseline trial; a step whose defaults cannot be read is left out."""
+    defaults = {}
+    for step in steps:
+        config, problems = base_header.default_config(header_text, spaces[step])
+        if problems:
+            print(f"[WARN] No baseline for step {step}: {'; '.join(problems)}")
+        else:
+            defaults[step] = config
+    return defaults
+
+
 OUTPUT_DIR_ENV = os.getenv("OUTPUT_DIR", os.path.join(os.getcwd(), "tuning_results"))
 
 def discover_steps(tune_space_dir):
@@ -199,7 +211,8 @@ def main():
         else:
             parameter_file = generate_base_header(backend, output_dir, environment.find_o2_dir(os.path.realpath(TUNER_WORKDIR)))
         with open(parameter_file, errors="replace") as f:
-            missing = base_header.missing_names(f.read(), spaces)
+            header_text = f.read()
+        missing = base_header.missing_names(header_text, spaces)
         if missing:
             raise ValueError(base_header.format_missing(missing, parameter_file))
     except (RuntimeError, ValueError, subprocess.TimeoutExpired) as e:
@@ -232,11 +245,15 @@ def main():
         print(f"  - {s}")
 
     time_budget_sec = parse_time_budget(args.time_budget)
-    n_trials, startup = resolve_trials(args.trials, args.startup, lambda: estimate_iterations(backend, time_budget_sec, parameter_file))
-    print(f"[INFO] Running {n_trials} trials with {startup} startup trials.")
+    # The baseline (trial 0) takes one benchmark run of the time budget.
+    n_trials, startup = resolve_trials(args.trials, args.startup, lambda: max(1, estimate_iterations(backend, time_budget_sec, parameter_file) - 1))
+    print(f"[INFO] Running the default configuration (trial 0), then {n_trials} trials with {startup} startup trials.")
     
     step_tuners = {s: StepTuner(s, spaces[s], backend, output_dir, startup) for s in steps}
     orchestrator = Orchestrator(output_dir, step_tuners, backend, parameter_file)
+
+    print("\n========== baseline: default configuration ==========")
+    orchestrator.run_baseline(step_defaults(header_text, spaces, steps))
 
     for iteration in range(n_trials):
         print(f"\n========== iteration {iteration} / {n_trials} ==========")

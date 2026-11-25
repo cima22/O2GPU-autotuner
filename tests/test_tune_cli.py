@@ -2,6 +2,7 @@ import pytest
 
 from O2GPU_autotuner.tune import (
     AMD_MARKER, BUNDLED, bundled_parameter_file, check_dataset, parse_time_budget, resolve_parameter_file, resolve_trials,
+    step_defaults,
 )
 
 
@@ -102,3 +103,12 @@ def test_check_dataset(tmp_path):
         check_dataset(str(tmp_path), "47kHz")
     with pytest.raises(ValueError, match="Available: none"):
         check_dataset(str(tmp_path / "nowhere"), "50kHz")
+
+
+# ---------------------------------------------------------------- baseline defaults
+
+def test_step_defaults_skips_steps_it_cannot_read(capsys):
+    header = "#define GPUCA_LB_GPUTPCA 256, 2\n#define GPUCA_PAR_X 4\n"
+    spaces = {"good": {"A": {}, "PAR_X": {}}, "bad": {"A": {}, "B": {}}}
+    assert step_defaults(header, spaces, ["good", "bad"]) == {"good": {"A": {"block_size": 256, "blocks_per_sm": 2}, "PAR_X": 4}}
+    assert "[WARN] No baseline for step bad: B: no #define GPUCA_LB_GPUTPCB" in capsys.readouterr().out

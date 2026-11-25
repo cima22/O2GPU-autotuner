@@ -125,6 +125,34 @@ class Orchestrator:
             self._log(f"  {k}: {v}")
         return True
 
+    def run_baseline(self, defaults):
+        """Trial 0 of every study: benchmark the default configuration (`defaults`: {step: base_header.default_config})
+        and add it to the studies, so a study's best trial is never worse than the default. Steps without defaults or
+        already holding them (a resumed run) are skipped. A failure is logged and the tuning goes on without it.
+        Returns the number of studies that got the baseline."""
+        tuners = [s for s in self.steps if s.name in defaults and not s.has_baseline()]
+        if not tuners:
+            return 0
+        self._log(f"Baseline: benchmarking the default configuration of {len(tuners)} steps")
+        for sTuner in tuners:
+            sTuner.set_baseline(defaults[sTuner.name])
+        try:
+            self._compile(tuners, os.path.join(self.workdir, "rtc.log"))
+            self.backend.profile_benchmark()
+        except (RuntimeError, TimeoutError) as e:
+            self._log(f"[WARN] The default configuration failed ({e}): tuning without a baseline")
+            return 0
+        recorded = 0
+        for sTuner in tuners:
+            mean, _ = self.backend.compute_step_mean_time(sTuner.name, sTuner.get_flat_params())
+            if mean is None or not math.isfinite(mean):
+                self._log(f"[WARN] No time measured for {sTuner.name} with its defaults: no baseline for it")
+                continue
+            sTuner.record_baseline(mean)
+            recorded += 1
+            self._log(f"  {sTuner.name}: {mean} (default)")
+        return recorded
+
     def run_iteration(self):
         """One full ask -> sample -> compile -> benchmark -> tell cycle.
         Never raises because of a bad configuration: failures are reported to the

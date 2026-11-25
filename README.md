@@ -64,6 +64,8 @@ By default the tuning starts from the defaults of your `ca` build on your GPU, s
 2. The printed values are already resolved, so the links between parameters are restored from `GPU/GPUTracking/Definitions/Parameters/GPUParameters.csv` of the O2 checkout (found like the environment: `TUNER_O2_DIR` or the CMake cache), e.g. the StreamCompaction kernels follow `GPUCA_PAR_CF_SCAN_WORKGROUP_SIZE`. Kernels the tuner tunes together are linked as listed in `O2GPU_autotuner/tune_spaces/_kernel_groups.yaml` (currently the three `GMMergerTrackFit` variants). A kernel is linked only if its default equals the target's, so the header still reproduces `ca`'s defaults exactly.
 3. The result is `<output>/baseParams.h`, recorded in `run_config.yaml`.
 
+Before the first trial, the tuner benchmarks the base header as it is and adds it to every study as trial 0. A step's best trial is therefore never worse than its default. If no trial beats the default, `o2gpu-analyze` says so and keeps that step's defaults. Some defaults are outside the search space: on the MI50, `NeighboursFinder 960, 8` asks for 8 blocks of 960 threads per CU, but at most 2 fit. For the sampler, trial 0 holds the closest values it can produce; its user attributes hold the exact defaults, which `o2gpu-analyze` writes. If the defaults fail to compile or run, the tuning goes on without trial 0. With a time budget, trial 0 counts as one of the iterations; `--trials N` runs N trials after it.
+
 Before tuning, every entry of the tune spaces is checked against the base header (also a header given with `--parameter-file`). An entry without a `#define` would be silently ignored, so the tuner stops and suggests the current names, e.g. when O2 renames or splits a kernel.
 
 ### Analyzing
@@ -145,8 +147,8 @@ A successful run ends with `N passed, 2 deselected, 2 xfailed`:
 | `test_trace_parsing.py` | nsys / rocprof trace parsing (every trace in `tests/fixtures` is checked) |
 | `test_step_timing.py` | splitting traces into events, step durations |
 | `test_logs.py` | detection of kernels failing RTC, wall-time parsing |
-| `test_step_tuner.py` | sampling of block sizes / blocks per SM, block-size cap, pruning, resuming studies |
-| `test_orchestrator.py` | every failure path of a tuning iteration |
+| `test_step_tuner.py` | sampling of block sizes / blocks per SM, block-size cap, pruning, resuming studies, the default configuration as trial 0 |
+| `test_orchestrator.py` | every failure path of a tuning iteration and of the trial-0 baseline |
 | `test_analyze.py` | best-config extraction, interleaved validation, `o2gpu-analyze` end to end |
 | `test_comparison.py` | Welch's t-test wiring, verdicts, confidence-interval coverage |
 | `test_base_header.py` | base header generated from `ca`'s printout: parsing, links from `GPUParameters.csv` and `_kernel_groups.yaml`, tune spaces checked against it |
@@ -162,7 +164,7 @@ python3 -m pytest -m gpu -s tests/test_gpu_detect.py
 It finds the environment of `ca` the same way `o2gpu-tune` does, so set `TUNER_WORKDIR` (or `TUNER_O2_DIR` / `TUNER_ENV_SETUP`) as you would for a tuning. It fails if no vendor is detected, if a device query falls back to a default value, if the profiler doesn't run, or if the base header can't be generated from `ca` or doesn't match the tune spaces.
 
 ### End-to-end test on a GPU
-An opt-in smoke test runs a 2-trial tuning on 1 event and validates it with `o2gpu-analyze` (a few minutes). It needs a GPU, `ca` and a dataset. Run it from a clean shell as well: the environment of `ca` is found as described in [Environment for `ca`](#environment-for-ca).
+An opt-in smoke test runs a 2-trial tuning (plus trial 0, the default configuration) on 1 event and validates it with `o2gpu-analyze` (a few minutes). It needs a GPU, `ca` and a dataset. Run it from a clean shell as well: the environment of `ca` is found as described in [Environment for `ca`](#environment-for-ca).
 ```bash
 O2GPU_SMOKE_DATASET=<dataset> TUNER_WORKDIR=<dir containing ca> python3 -m pytest -m gpu
 ```

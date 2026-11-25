@@ -1,7 +1,10 @@
+import math
+
 import pytest
+from optuna.distributions import CategoricalDistribution, IntDistribution
 from optuna.trial import TrialState
 
-from O2GPU_autotuner.step_tuner import StepTuner
+from O2GPU_autotuner.step_tuner import BASELINE_ATTR, StepTuner, closest_value
 from conftest import FakeBackend
 
 RANGE = {"block_size": {"type": "range", "min": 1, "max_value": "max_block_size", "step": 1}}
@@ -134,3 +137,98 @@ def test_study_persists_and_resumes(tmp_path):
     assert (tmp_path / "step.db").exists()
     resumed = tuner(tmp_path, {"K": RANGE}, storage="sqlite")
     assert len(resumed.study.trials) == 3 and resumed.best_trial.value == 1.0
+
+
+# ---------------------------------------------------------------- baseline (trial 0: the default configuration)
+
+MI50 = {"max_threads_per_sm": 2560, "max_threads_per_block": 1024, "max_blocks_per_sm": 24}
+UNROLL = {"type": "values", "values": [2, 4, 8]}
+
+
+def amd_tuner(tmp_path, space, **kw):
+    t = tuner(tmp_path, space, "amd", 64, **kw)
+    t.backend.GPUlimits = dict(MI50)
+    return t
+
+
+def bpsm_from_fraction(fraction, max_bpsm):
+    """What _sample_kernel_bpsm makes of a fraction."""
+    return min(max_bpsm, math.floor(fraction * (max_bpsm + 1)))
+
+
+def test_baseline_is_trial_0_with_the_exact_defaults(tmp_path):
+    t = amd_tuner(tmp_path, {"K": RANGE, "PAR_U": UNROLL})
+    assert not t.has_baseline()
+    t.set_baseline({"K": {"block_size": 448, "blocks_per_sm": 3}, "PAR_U": 2})
+    assert t.get_flat_params() == {"K": {"block_size": 448, "blocks_per_sm": 3}, "PAR_U": 2}   # what gets compiled
+    t.record_baseline(42.0)
+    trial = t.study.trials[0]
+    assert trial.number == 0 and trial.state == TrialState.COMPLETE and trial.value == 42.0
+    assert trial.user_attrs == {BASELINE_ATTR: True, "K_block_size": 448, "K_blocks_per_sm": 3, "K_max_bpsm": 5, "PAR_U": 2}
+    assert trial.params["K_block_size"] == 448 and trial.params["PAR_U"] == 2
+    assert bpsm_from_fraction(trial.params["K_blocks_per_sm_fraction"], 5) == 3
+    assert t.has_baseline()
+
+
+@pytest.mark.parametrize("blocks", [0, 1, 4, 5])
+def test_baseline_fraction_maps_back_to_its_blocks(tmp_path, blocks):
+    t = amd_tuner(tmp_path, {"K": RANGE})
+    t.set_baseline({"K": {"block_size": 448, "blocks_per_sm": blocks}})
+    t.record_baseline(1.0)
+    assert bpsm_from_fraction(t.study.trials[0].params["K_blocks_per_sm_fraction"], 5) == blocks
+
+
+def test_baseline_outside_the_search_space(tmp_path):
+    # O2's MI50 default 960, 8 asks for 8 blocks of 960 threads per CU, but only 2 fit (2560 threads):
+    # the sampler gets the closest value it can produce, analyze the exact default.
+    t = amd_tuner(tmp_path, {"K": RANGE, "V": {"block_size": {"type": "values", "values": [64, 128]}}, "PAR_U": UNROLL})
+    t.set_baseline({"K": {"block_size": 960, "blocks_per_sm": 8}, "V": {"block_size": 256, "blocks_per_sm": 0}, "PAR_U": 3})
+    t.record_baseline(1.0)
+    trial = t.study.trials[0]
+    assert bpsm_from_fraction(trial.params["K_blocks_per_sm_fraction"], 2) == 2
+    assert (trial.user_attrs["K_block_size"], trial.user_attrs["K_blocks_per_sm"]) == (960, 8)
+    assert trial.params["V_block_size"] == 128 and trial.user_attrs["V_block_size"] == 256
+    assert trial.params["PAR_U"] == 2 and trial.user_attrs["PAR_U"] == 3
+
+
+def test_baseline_with_single_block_size(tmp_path):
+    t = amd_tuner(tmp_path, {"S": {"block_size": {"type": "single", "values": {"amd": 256, "nvidia": 128}}}})
+    t.set_baseline({"S": {"block_size": 512, "blocks_per_sm": 1}})
+    t.record_baseline(1.0)
+    trial = t.study.trials[0]
+    assert "S_block_size" not in trial.params and trial.user_attrs["S_block_size"] == 512
+
+
+def test_sampling_after_baseline_uses_the_same_parameters(tmp_path):
+    t = amd_tuner(tmp_path, {"K": RANGE, "J": RANGE, "PAR_U": UNROLL}, startup=2)
+    t.set_baseline({"K": {"block_size": 960, "blocks_per_sm": 8}, "J": {"block_size": 64, "blocks_per_sm": 0}, "PAR_U": 2})
+    t.record_baseline(10.0)
+    for i in range(12):
+        sample(t)
+        assert set(t.trial.params) == set(t.study.trials[0].params)
+        t.tell(20.0 + i)
+    assert t.best_trial.number == 0 and t.best_trial.user_attrs[BASELINE_ATTR]
+
+
+def test_baseline_survives_resume(tmp_path):
+    t = amd_tuner(tmp_path, {"K": RANGE}, storage="sqlite")
+    t.set_baseline({"K": {"block_size": 256, "blocks_per_sm": 1}})
+    t.record_baseline(5.0)
+    assert amd_tuner(tmp_path, {"K": RANGE}, storage="sqlite").has_baseline()
+
+
+def test_closest_value():
+    ints = IntDistribution(64, 1024, step=64)
+    assert [closest_value(ints, v) for v in (960, 1000, 2000, 1, 100)] == [960, 1024, 1024, 64, 128]
+    assert closest_value(CategoricalDistribution([2, 4, 8]), 4) == 4
+    assert closest_value(CategoricalDistribution([2, 4, 8]), 7) == 8
+    assert closest_value(CategoricalDistribution(["a", "b"]), "c") == "a"
+
+
+def test_unknown_types_raise(tmp_path):
+    t = tuner(tmp_path, {"K": {"block_size": {"type": "nope"}}})
+    with pytest.raises(ValueError, match="Unknown block_size type 'nope' for K"):
+        sample(t)
+    t = tuner(tmp_path, {"PAR_X": {"type": "nope"}})
+    with pytest.raises(ValueError, match="Unknown type 'nope' for PAR_X"):
+        sample(t)
