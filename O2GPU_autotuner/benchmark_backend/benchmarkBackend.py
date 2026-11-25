@@ -249,6 +249,15 @@ class BenchmarkBackend:
             f.write(f"\n===== RTC {datetime.now().isoformat(sep=' ', timespec='seconds')}: {' '.join(command)}\n")
         self._run_and_log(command, history, run_log_path=rtc_log, timeout=120, env=self.env)
 
+    def print_launch_bounds(self, timeout=300):
+        """ca's output listing the launch bounds and GPUCA_PAR_* values this build uses on this GPU
+        (`--RTCTECHprintLaunchBounds 2` prints them and exits before compiling). Parse it with
+        base_header.parse_printed_defines; ca's return code is not meaningful here."""
+        command = ["./ca", "--noEvents", "--sync", "-g", "--gpuType", self.gpu_lang, "--memSize", str(self.vRAM),
+                   "--RTCenable", "1", "--RTCTECHrunTest", "2", "--RTCTECHprintLaunchBounds", "2"]
+        result = subprocess.run(command, capture_output=True, text=True, env=self.env, timeout=timeout)
+        return result.stdout + result.stderr
+
     def profile_benchmark(self, dataset=None, dump=None, RTC=True, run_log_file=None):
         self.dataset = dataset or self.dataset
         self.param_dump = dump or self.param_dump

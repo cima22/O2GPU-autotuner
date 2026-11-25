@@ -1,0 +1,12 @@
+# Kernels tuned together. Each entry links its member kernels to one macro in the generated base header:
+#   #define GPUCA_LB_GPUTPCGMMergerTrackFit 64, 2
+#   #define GPUCA_LB_GPUTPCGMMergerTrackFit_def GPUCA_LB_GPUTPCGMMergerTrackFit   (same for _rebuild, _retry)
+# so a tune space tunes them all through the target's name (here: GMMergerTrackFit). A member is linked only if
+# ca's default for it equals the target's, so the base header stays exactly ca's defaults.
+# To tune the members separately, remove the entry and name the members in the tune space instead.
+# (Links O2 itself defines, e.g. the StreamCompaction kernels -> GPUCA_PAR_CF_SCAN_WORKGROUP_SIZE, come from
+# GPUParameters.csv of the O2 checkout and need no entry here.)
+GPUCA_LB_GPUTPCGMMergerTrackFit:
+  - GPUTPCGMMergerTrackFit_def
+  - GPUTPCGMMergerTrackFit_rebuild
+  - GPUTPCGMMergerTrackFit_retry

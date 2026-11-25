@@ -1,0 +1,187 @@
+"""The base parameter header of a tuning, generated from the `ca` build itself.
+
+`ca --RTCTECHprintLaunchBounds 2` prints the launch bounds and GPUCA_PAR_* parameters it would use on this GPU
+and exits before compiling. The printed values are already resolved, so the links between parameters are lost,
+e.g. the StreamCompaction kernels using GPUCA_PAR_CF_SCAN_WORKGROUP_SIZE. They are restored from
+  - GPUParameters.csv of the O2 checkout: rows whose default value is another macro;
+  - tune_spaces/_kernel_groups.yaml: kernels the tuner tunes together (e.g. the three GMMergerTrackFit variants).
+A member is linked only if its printed value equals the target's, so the header reproduces ca's defaults exactly.
+
+On AMD, the printout is the code given to the RTC compiler: the second launch-bound value is already converted from
+minimum blocks per CU (what parameter headers and .par files hold) to minimum waves per EU,
+ceil(maxThreads * minBlocks / (AMD_EUS_PER_CU * WARP_SIZE)). waves_to_min_blocks() converts it back.
+"""
+import csv
+import difflib
+import os
+import re
+from collections import Counter
+
+import yaml
+
+PRINT_MARKER = "RTC Launch Bounds:"
+PRINT_OPTION = ["--RTCTECHprintLaunchBounds", "2"]
+CSV_IN_O2 = os.path.join("GPU", "GPUTracking", "Definitions", "Parameters", "GPUParameters.csv")
+GROUPS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tune_spaces", "_kernel_groups.yaml")
+HEADER_NAME = "baseParams.h"
+
+_DEFINE = re.compile(r"^\s*#define\s+(\w+)(?:\s+(.*?))?\s*$")
+_MACRO = re.compile(r"GPUCA_\w+")
+
+
+def parse_defines(text):
+    """[(macro, value)] of every `#define` in `text`, in order."""
+    return [(m.group(1), m.group(2) or "") for m in map(_DEFINE.match, text.splitlines()) if m]
+
+
+def parse_printed_defines(output):
+    """[(macro, value)] printed by `ca --RTCTECHprintLaunchBounds` after "RTC Launch Bounds:".
+    Raises ValueError when ca printed none (e.g. it crashed before)."""
+    lines = output.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.strip() == PRINT_MARKER), None)
+    if start is None:
+        raise ValueError(f"ca did not print its launch bounds ('{PRINT_MARKER}' missing from its output)")
+    defines = []
+    for line in lines[start + 1:]:
+        m = _DEFINE.match(line)
+        if not m:
+            if defines:
+                break
+            continue
+        defines.append((m.group(1), m.group(2) or ""))
+    if not defines:
+        raise ValueError(f"ca printed '{PRINT_MARKER}' but no #define after it")
+    return defines
+
+
+def waves_to_min_blocks(defines):
+    """Undo O2's AMD conversion of the printed launch bounds (see the module docstring). Returns (defines, notes).
+    Picks the largest minBlocks giving the printed waves per EU; for small blocks several values give the same
+    waves (e.g. 7 and 8 blocks of 64 threads both give 2), and all of them compile to the same code.
+    Without GPUCA_PAR_AMD_EUS_PER_CU > 0 (NVIDIA), the defines are returned unchanged."""
+    values = dict(defines)
+    try:
+        factor = int(values.get("GPUCA_PAR_AMD_EUS_PER_CU", 0)) * int(values.get("GPUCA_WARP_SIZE", 0))
+    except ValueError:
+        factor = 0
+    if factor <= 0:
+        return list(defines), []
+    converted, notes = [], []
+    for macro, value in defines:
+        parts = [p.strip() for p in value.split(",")]
+        if macro.startswith("GPUCA_LB_") and len(parts) == 2 and all(p.isdigit() for p in parts) and int(parts[0]) > 0:
+            threads, waves = int(parts[0]), int(parts[1])
+            blocks = waves * factor // threads
+            if -(-threads * blocks // factor) == waves:
+                value = f"{threads}, {blocks}"
+            else:
+                notes.append(f"{macro} {value}: no minimum blocks per CU gives {waves} waves per EU, kept as printed")
+        converted.append((macro, value))
+    return converted, notes
+
+
+def csv_links(csv_path):
+    """{target macro: [member names]} for the rows of O2's GPUParameters.csv whose default is another GPUCA_ macro,
+    e.g. "GPUCA_PAR_CF_SCAN_WORKGROUP_SIZE": ["GPUTPCCFStreamCompaction_scanStart", ...]."""
+    links = {}
+    with open(csv_path, newline="") as f:
+        reader = csv.reader(f)
+        column = next(reader).index("default")
+        for row in reader:
+            if len(row) <= column:
+                continue
+            value = row[column].strip().strip('"').strip()
+            if _MACRO.fullmatch(value):
+                links.setdefault(value, []).append(row[0].strip())
+    return links
+
+
+def load_groups(path=GROUPS_FILE):
+    """{target macro: [member names]} from the kernel groups file (empty if it does not exist)."""
+    if not os.path.exists(path):
+        return {}
+    with open(path) as f:
+        return {str(k): [str(m) for m in v] for k, v in (yaml.safe_load(f) or {}).items()}
+
+
+def merge_links(*sources):
+    merged = {}
+    for links in sources:
+        for target, members in links.items():
+            merged.setdefault(target, [])
+            merged[target] += [m for m in members if m not in merged[target]]
+    return merged
+
+
+def _same(a, b):
+    return re.sub(r"\s+", "", a) == re.sub(r"\s+", "", b)
+
+
+def build_header(defines, links, source="ca --RTCTECHprintLaunchBounds 2"):
+    """Header text from ca's printed `defines`, with the `links` restored. Returns (text, notes)."""
+    values = dict(defines)
+
+    def macro_of(name):
+        for prefix in ("GPUCA_LB_", "GPUCA_PAR_", ""):
+            if prefix + name in values:
+                return prefix + name
+        return None
+
+    linked, added, notes = {}, [], []
+    for target, names in links.items():
+        members = [m for m in map(macro_of, names) if m and m != target]
+        if not members:
+            continue
+        if target in values:
+            base = values[target]
+        else:   # a target ca does not print (not a kernel): define it with the members' most common value
+            base = Counter(values[m] for m in members).most_common(1)[0][0]
+            added.append((target, base))
+            values[target] = base
+        for m in members:
+            if _same(values[m], base):
+                linked[m] = target
+            else:
+                notes.append(f"{m} is {values[m]} on this GPU, not {target} ({base}): kept separate")
+
+    lines = [f"// Base parameters of the tuning, generated by O2GPU_autotuner from `{source}`",
+             "// (the defaults of this ca build on this GPU), with the links between parameters restored.", ""]
+    lines += [f"#define {target} {value}" for target, value in added]
+    lines += [f"#define {macro} {linked.get(macro, value)}".rstrip() for macro, value in defines]
+    return "\n".join(lines) + "\n", notes
+
+
+def macro_for(name):
+    """The header macro a tune-space entry rewrites (see parsing.rewrite_header)."""
+    return f"GPUCA_{name}" if name.startswith("PAR_") else f"GPUCA_LB_GPUTPC{name}"
+
+
+def missing_names(header_text, spaces):
+    """Tune-space entries with no #define in the header, which rewrite_header would silently skip.
+    Returns [(step, name, [suggestions])]; suggestions are tune-space names."""
+    defined = {macro for macro, _ in parse_defines(header_text)}
+    problems = []
+    for step, space in spaces.items():
+        for name in space or {}:
+            macro = macro_for(name)
+            if macro in defined:
+                continue
+            candidates = sorted(d for d in defined if d.startswith(macro + "_"))
+            candidates += [d for d in difflib.get_close_matches(macro, defined, n=3, cutoff=0.75) if d not in candidates]
+            problems.append((step, name, [_name_for(c) for c in candidates]))
+    return problems
+
+
+def _name_for(macro):
+    if macro.startswith("GPUCA_LB_GPUTPC"):
+        return macro[len("GPUCA_LB_GPUTPC"):]
+    return macro[len("GPUCA_"):] if macro.startswith("GPUCA_PAR_") else macro
+
+
+def format_missing(problems, header):
+    lines = [f"These tune-space entries have no #define in {header}, so tuning them would change nothing:"]
+    for step, name, suggestions in problems:
+        hint = f" (did you mean: {', '.join(suggestions)}?)" if suggestions else ""
+        lines.append(f"  - {step}.yaml: {name}{hint}")
+    lines.append("Fix the tune spaces, or link the new names in tune_spaces/_kernel_groups.yaml.")
+    return "\n".join(lines)

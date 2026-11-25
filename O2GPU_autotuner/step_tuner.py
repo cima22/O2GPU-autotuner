@@ -119,8 +119,11 @@ class StepTuner:
         return blocks_per_sm, max_bpsm
 
     def update_cache_block_size_limit(self, kernel_name):
+        """`kernel_name` failed to compile with its current block size (e.g. local memory, which grows with the block
+        size, over the limit): from now on, sample only block sizes below it."""
         current_block_size = self.params.get(kernel_name, {}).get("block_size")
-        if self.cache_block_size_limit.get(kernel_name) is None:
-            self.cache_block_size_limit[kernel_name] = current_block_size
-        else:
-            self.cache_block_size_limit[kernel_name] = min(self.cache_block_size_limit[kernel_name], current_block_size)
+        if current_block_size is None:
+            return
+        limit = current_block_size - self.backend.warpSize   # the failing size itself is excluded
+        previous = self.cache_block_size_limit.get(kernel_name)
+        self.cache_block_size_limit[kernel_name] = limit if previous is None else min(previous, limit)

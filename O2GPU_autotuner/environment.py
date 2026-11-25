@@ -97,6 +97,14 @@ def find_o2_dir_from_build(workdir):
     return None, None
 
 
+def find_o2_dir(workdir):
+    """The O2 checkout: $TUNER_O2_DIR, else the one recorded in the CMake cache of the build in `workdir`, else None."""
+    o2_dir = os.getenv(O2_DIR_VAR)
+    if o2_dir:
+        return os.path.realpath(os.path.expanduser(o2_dir))
+    return find_o2_dir_from_build(workdir)[0]
+
+
 def setup_from_o2_dir(o2_dir):
     """Setup command sourcing <o2_dir>/GPU/GPUTracking/Standalone/cmake/prepare.sh. The script
     sources `sw/<arch>/...` relative to the current directory, so it is sourced from the directory

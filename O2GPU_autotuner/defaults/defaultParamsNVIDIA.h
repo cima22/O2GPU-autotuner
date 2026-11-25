@@ -11,6 +11,9 @@
 #define GPUCA_LB_GPUTPCCreateOccupancyMap_fill 256
 #define GPUCA_LB_GPUTPCCreateOccupancyMap_fold 256
 #define GPUCA_LB_GPUTPCGMMergerTrackFit 64, 4
+#define GPUCA_LB_GPUTPCGMMergerTrackFit_def GPUCA_LB_GPUTPCGMMergerTrackFit
+#define GPUCA_LB_GPUTPCGMMergerTrackFit_rebuild GPUCA_LB_GPUTPCGMMergerTrackFit
+#define GPUCA_LB_GPUTPCGMMergerTrackFit_retry GPUCA_LB_GPUTPCGMMergerTrackFit
 #define GPUCA_LB_GPUTPCGMMergerFollowLoopers 64, 12
 #define GPUCA_LB_GPUTPCGMMergerUnpackResetIds 256
 #define GPUCA_LB_GPUTPCGMMergerSectorRefit 32, 6
@@ -59,8 +62,8 @@
 #define GPUCA_LB_GPUTPCCFChargeMapFiller_fillFromDigits 448
 #define GPUCA_LB_GPUTPCCFChargeMapFiller_findFragmentStart 448
 #define GPUCA_LB_GPUTPCCFPeakFinder 128
-#define GPUCA_LB_GPUTPCCFNoiseSuppression_noiseSuppression GPUCA_PAR_LB_GPUTPCCFNoiseSuppression
-#define GPUCA_LB_GPUTPCCFNoiseSuppression_updatePeaks GPUCA_PAR_LB_GPUTPCCFNoiseSuppression
+#define GPUCA_LB_GPUTPCCFNoiseSuppression_noiseSuppression GPUCA_LB_GPUTPCCFNoiseSuppression
+#define GPUCA_LB_GPUTPCCFNoiseSuppression_updatePeaks GPUCA_LB_GPUTPCCFNoiseSuppression
 #define GPUCA_LB_GPUTPCCFDeconvolution 384
 #define GPUCA_LB_GPUTPCCFClusterizer 448
 #define GPUCA_LB_GPUTPCCFHIPTailConnector 256
@@ -89,4 +92,4 @@
 #define GPUCA_PAR_CF_SCAN_WORKGROUP_SIZE 512
 #define GPUCA_PAR_DEDX_STORAGE_TYPE uint16_t
 #define GPUCA_PAR_MERGER_INTERPOLATION_ERROR_TYPE half
-#define GPUCA_PAR_LB_GPUTPCCFNoiseSuppression 448
+#define GPUCA_LB_GPUTPCCFNoiseSuppression 448

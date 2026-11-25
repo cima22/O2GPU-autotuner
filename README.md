@@ -20,8 +20,8 @@ o2gpu-analyze tuning_result_dir
 ## Detailed guide
 The tuner assumes that the repository has been cloned into the parent directory of the `standalone` directory that contains the `ca` executable. To personalize the execution, there are some environment variables that can be modified:
 - `TUNER_WORKDIR` to set the directory containing the `ca` executable.
-- `TUNER_PARAMETER_FILE` to set the parameter header file which will be used as base for the tuning. By default, the header bundled for the detected GPU vendor is used: `O2GPU_autotuner/defaults/defaultParamsAMD.h` or `O2GPU_autotuner/defaults/defaultParamsNVIDIA.h`. On an AMD GPU, a header without `GPUCA_PAR_AMD_EUS_PER_CU` (i.e. an NVIDIA one) is rejected, because `ca` aborts with it.
-- `TUNER_DATASET` to set the tpc data dump to be used during tuning.
+- `TUNER_PARAMETER_FILE` to set the parameter header file which will be used as base for the tuning, or `bundled` for the header bundled for the detected GPU vendor (`O2GPU_autotuner/defaults/defaultParamsAMD.h` or `defaultParamsNVIDIA.h`). On an AMD GPU, a header without `GPUCA_PAR_AMD_EUS_PER_CU` (i.e. an NVIDIA one) is rejected, because `ca` aborts with it. By default the base header is generated, see [Base parameters](#base-parameters).
+- `TUNER_DATASET` to set the tpc data dump to be used during tuning: the name of a directory in `$TUNER_WORKDIR/events/` (default `47kHz`). The tuner stops right away, listing the available datasets, if it does not exist.
 - `TUNER_ENV_SETUP` to set the shell command that loads the environment of `ca`, or `none` (see below).
 - `TUNER_O2_DIR` to set the O2 checkout whose `prepare.sh` loads the environment of `ca` (see below).
 
@@ -53,8 +53,18 @@ To run `ca` by hand without polluting your shell, use a subshell:
 - `--startup` to set the number of startup iterations to use. Will override the startup iterations computed by the time budget request.
 - `--time-budget` to set the desired duration of the tuning. Can be set like: minutes (30m), hours (1h), hours and minutes (2h30m), or hh:mm (1:30).
 - `--backend` to force a backend: `auto`, `nvidia`, `amd`.
-- `--parameter-file` to set the parameter header used as the base of the tuning (default: `$TUNER_PARAMETER_FILE`, else the bundled header of the detected GPU vendor).
+- `--parameter-file` to set the parameter header used as the base of the tuning, or `bundled` (default: `$TUNER_PARAMETER_FILE`, else generated from `ca`, see [Base parameters](#base-parameters)).
 - `--env-setup` to set the command that loads the environment of `ca` (default: `$TUNER_ENV_SETUP`).
+
+
+### Base parameters
+By default the tuning starts from the defaults of your `ca` build on your GPU, so it always matches your O2 checkout and `o2gpu-analyze` compares against what `ca` really uses:
+
+1. `ca --RTCTECHprintLaunchBounds 2` prints its launch bounds and `GPUCA_PAR_*` values and exits, without compiling. The output is kept in `<output>/ca_launch_bounds.log`.
+2. The printed values are already resolved, so the links between parameters are restored from `GPU/GPUTracking/Definitions/Parameters/GPUParameters.csv` of the O2 checkout (found like the environment: `TUNER_O2_DIR` or the CMake cache), e.g. the StreamCompaction kernels follow `GPUCA_PAR_CF_SCAN_WORKGROUP_SIZE`. Kernels the tuner tunes together are linked as listed in `O2GPU_autotuner/tune_spaces/_kernel_groups.yaml` (currently the three `GMMergerTrackFit` variants). A kernel is linked only if its default equals the target's, so the header still reproduces `ca`'s defaults exactly.
+3. The result is `<output>/baseParams.h`, recorded in `run_config.yaml`.
+
+Before tuning, every entry of the tune spaces is checked against the base header (also a header given with `--parameter-file`). An entry without a `#define` would be silently ignored, so the tuner stops and suggests the current names, e.g. when O2 renames or splits a kernel.
 
 ### Analyzing
 `o2gpu-analyze` extracts the best configuration of every step, writes a header with the optimised parameters (`optimized.h`) and the `.par` dumps (`optimized.par`, `default.par`), and then validates the result against the defaults, using the dataset and number of events of the tuning run.
@@ -139,6 +149,7 @@ A successful run ends with `N passed, 2 deselected, 2 xfailed`:
 | `test_orchestrator.py` | every failure path of a tuning iteration |
 | `test_analyze.py` | best-config extraction, interleaved validation, `o2gpu-analyze` end to end |
 | `test_comparison.py` | Welch's t-test wiring, verdicts, confidence-interval coverage |
+| `test_base_header.py` | base header generated from `ca`'s printout: parsing, links from `GPUParameters.csv` and `_kernel_groups.yaml`, tune spaces checked against it |
 | `test_environment.py` | environment of `ca`: capture, `TUNER_ENV_SETUP` / `TUNER_O2_DIR` / CMake-cache derivation, use for child processes; GPU vendor detection |
 
 The fixtures in `tests/fixtures` are real AMD traces and logs and synthetic NVIDIA ones; see `tests/fixtures/README.md`. To create a fixture from a new profiler output, use `tools/make_fixtures.py`.
@@ -148,7 +159,7 @@ To see what the tuner finds on a node, run this quick opt-in check from a clean 
 ```bash
 python3 -m pytest -m gpu -s tests/test_gpu_detect.py
 ```
-It finds the environment of `ca` the same way `o2gpu-tune` does, so set `TUNER_WORKDIR` (or `TUNER_O2_DIR` / `TUNER_ENV_SETUP`) as you would for a tuning. It fails if no vendor is detected, if a device query falls back to a default value, or if the profiler doesn't run.
+It finds the environment of `ca` the same way `o2gpu-tune` does, so set `TUNER_WORKDIR` (or `TUNER_O2_DIR` / `TUNER_ENV_SETUP`) as you would for a tuning. It fails if no vendor is detected, if a device query falls back to a default value, if the profiler doesn't run, or if the base header can't be generated from `ca` or doesn't match the tune spaces.
 
 ### End-to-end test on a GPU
 An opt-in smoke test runs a 2-trial tuning on 1 event and validates it with `o2gpu-analyze` (a few minutes). It needs a GPU, `ca` and a dataset. Run it from a clean shell as well: the environment of `ca` is found as described in [Environment for `ca`](#environment-for-ca).

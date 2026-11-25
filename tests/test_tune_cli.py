@@ -1,7 +1,7 @@
 import pytest
 
 from O2GPU_autotuner.tune import (
-    AMD_MARKER, default_parameter_file, parse_time_budget, resolve_parameter_file, resolve_trials,
+    AMD_MARKER, BUNDLED, bundled_parameter_file, check_dataset, parse_time_budget, resolve_parameter_file, resolve_trials,
 )
 
 
@@ -59,25 +59,25 @@ def test_resolve_trials_startup_at_least_one(trials):
 # ---------------------------------------------------------------- parameter file
 
 @pytest.mark.parametrize("vendor, name", [("amd", "defaultParamsAMD.h"), ("nvidia", "defaultParamsNVIDIA.h")])
-def test_default_parameter_file_follows_vendor(vendor, name):
-    path = resolve_parameter_file(None, vendor)
-    assert path == default_parameter_file(vendor) and path.endswith(name)
+def test_bundled_parameter_file_follows_vendor(vendor, name):
+    path = resolve_parameter_file(BUNDLED, vendor)
+    assert path == bundled_parameter_file(vendor) and path.endswith(name)
 
 
 def test_bundled_headers_carry_the_vendor_marker():
-    assert AMD_MARKER in open(default_parameter_file("amd")).read()
-    assert AMD_MARKER not in open(default_parameter_file("nvidia")).read()
+    assert AMD_MARKER in open(bundled_parameter_file("amd")).read()
+    assert AMD_MARKER not in open(bundled_parameter_file("nvidia")).read()
 
 
 def test_nvidia_header_on_amd_is_rejected():
     # Regression: the NVIDIA header was the default on every GPU; ca aborted on the AMD EPNs
     # ("AMD_EUS_PER_CU not set ..."), every RTC failed and the whole tuning was wasted.
     with pytest.raises(ValueError, match=AMD_MARKER):
-        resolve_parameter_file(default_parameter_file("nvidia"), "amd")
+        resolve_parameter_file(bundled_parameter_file("nvidia"), "amd")
 
 
 def test_amd_header_on_nvidia_warns(capsys):
-    assert resolve_parameter_file(default_parameter_file("amd"), "nvidia") == default_parameter_file("amd")
+    assert resolve_parameter_file(bundled_parameter_file("amd"), "nvidia") == bundled_parameter_file("amd")
     assert "looks like a parameter header for AMD" in capsys.readouterr().out
 
 
@@ -87,3 +87,18 @@ def test_explicit_parameter_file(tmp_path):
     assert resolve_parameter_file(str(header), "amd") == str(header)
     with pytest.raises(ValueError, match="not found"):
         resolve_parameter_file(str(tmp_path / "missing.h"), "amd")
+
+
+# ---------------------------------------------------------------- dataset
+
+def test_check_dataset(tmp_path):
+    # Regression: the default dataset (47kHz) did not exist; every benchmark failed with
+    # "Error reading event config file" and the whole tuning was wasted.
+    for name in ("50kHz", "lhc24ar_raw"):
+        (tmp_path / "events" / name).mkdir(parents=True)
+    (tmp_path / "events" / "50kHz.tar.xz").write_text("")
+    check_dataset(str(tmp_path), "50kHz")
+    with pytest.raises(ValueError, match=r"'47kHz' not found.*Available: 50kHz, lhc24ar_raw\. Pass --dataset"):
+        check_dataset(str(tmp_path), "47kHz")
+    with pytest.raises(ValueError, match="Available: none"):
+        check_dataset(str(tmp_path / "nowhere"), "50kHz")

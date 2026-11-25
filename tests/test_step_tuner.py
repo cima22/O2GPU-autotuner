@@ -82,7 +82,9 @@ def test_cache_limit_caps_block_size(tmp_path):
     t.update_cache_block_size_limit("K")
     t.tell(float("inf"))
     for _ in range(30):
-        assert sample(t).params["K"]["block_size"] <= 512
+        # Regression: the cap was inclusive, so a block size that had just failed to compile (TrackletSelector 704
+        # on the MI50) was sampled again and failed again.
+        assert sample(t).params["K"]["block_size"] < 512
         t.tell(1.0)
 
 
@@ -92,7 +94,14 @@ def test_cache_limit_keeps_minimum(tmp_path):
     for bs in (512, 256, 768):
         t.params["K"]["block_size"] = bs
         t.update_cache_block_size_limit("K")
-    assert t.cache_block_size_limit["K"] == 256
+    assert t.cache_block_size_limit["K"] == 256 - t.backend.warpSize
+
+
+def test_cache_limit_ignores_kernel_without_block_size(tmp_path):
+    t = tuner(tmp_path, {"K": RANGE})
+    sample(t)
+    t.update_cache_block_size_limit("not-sampled")
+    assert "not-sampled" not in t.cache_block_size_limit
 
 
 def test_exhausted_space_is_pruned_not_raised(tmp_path):

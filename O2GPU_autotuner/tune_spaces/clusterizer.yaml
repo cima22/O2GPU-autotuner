@@ -53,8 +53,9 @@ PAR_CF_SCAN_WORKGROUP_SIZE:
     max_value: max_block_size
     step: 1
 
-PAR_LB_GPUTPCCFNoiseSuppression:
-    type: block_size_range
+CFNoiseSuppression:   # GPUCA_LB_GPUTPCCFNoiseSuppression, used by both NoiseSuppression kernels
+  block_size:
+    type: range
     min: 1
     max_value: max_block_size
     step: 1

@@ -119,3 +119,28 @@ def test_profiler(vendor, prepared_env):
     ok, out = run([profiler, "--version"], prepared_env)
     print(f"\n[profiler] {profiler}: {out[-1] if out else ''}")
     assert ok, f"{profiler} --version failed in the prepared environment: {out[-3:]}"
+
+
+def test_base_header_from_ca(vendor, prepared_env, tmp_path):
+    """o2gpu-tune's default base header: ca prints its defaults (no RTC compile), the links are restored from
+    O2's GPUParameters.csv, and every tune-space entry exists in the result. Needs ca in TUNER_WORKDIR."""
+    import time
+    from O2GPU_autotuner import base_header, tune
+    workdir = os.path.realpath(tune.TUNER_WORKDIR)
+    if not os.path.exists(os.path.join(workdir, "ca")):
+        pytest.skip(f"no ca in {workdir}")
+    backend = object.__new__(BenchmarkBackend)   # skip the device queries done above
+    backend.env, backend.vRAM, backend.gpu_lang = prepared_env, 13000000000, "HIP" if vendor == "amd" else "CUDA"
+    cwd = os.getcwd()
+    os.chdir(workdir)
+    try:
+        t0 = time.time()
+        path = tune.generate_base_header(backend, str(tmp_path), environment.find_o2_dir(workdir))
+        elapsed = time.time() - t0
+    finally:
+        os.chdir(cwd)
+    text = open(path).read()
+    spaces = tune.load_spaces(tune.TUNE_SPACE_DIR, tune.discover_steps(tune.TUNE_SPACE_DIR))
+    print(f"\n[base header] {len(base_header.parse_defines(text))} defines in {elapsed:.1f} s")
+    assert base_header.missing_names(text, spaces) == [], base_header.format_missing(base_header.missing_names(text, spaces), path)
+    assert elapsed < 30, "printing the launch bounds should not RTC-compile"
