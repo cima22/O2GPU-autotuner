@@ -12,10 +12,8 @@ from optuna.study import get_all_study_summaries
 from scipy import stats as sps
 
 from O2GPU_autotuner.benchmark_backend.benchmarkBackend import BenchmarkBackend
-from O2GPU_autotuner import environment
+from O2GPU_autotuner import config, environment
 from O2GPU_autotuner.step_tuner import BASELINE_ATTR
-
-TUNER_WORKDIR = os.getenv("TUNER_WORKDIR", os.path.join(os.path.dirname(__file__), "../../standalone"))
 
 DEFAULT = "default"
 OPTIMIZED = "optimized"
@@ -125,12 +123,8 @@ def format_report(c):
 # --------------------------------------------------------------------------- tuning results
 
 def load_config(output_dir):
-    config_path = os.path.join(output_dir, "run_config.yaml")
-    if not os.path.exists(config_path):
-        raise FileNotFoundError(f"No config found in {output_dir}")
-
-    with open(config_path) as f:
-        return yaml.safe_load(f)
+    """The run_config.yaml of a tuning run. Raises FileNotFoundError."""
+    return config.load_run_config(output_dir)
 
 def load_best_from_db(db_path):
     storage = f"sqlite:///{db_path}"
@@ -246,6 +240,11 @@ def parse_args(argv=None):
     parser.add_argument("--runs", type=int, default=12,
                         help="Benchmark runs (`ca --runs`) per measurement, averaged into one sample; only used when "
                              "the tuning did not set --nEvents, otherwise `ca -n <nEvents>` is used (default: 12)")
+    parser.add_argument("--workdir", default=None,
+                        help="Directory of the standalone build containing ca (default: the one used by o2gpu-tune, saved in "
+                             f"run_config.yaml; for older runs ${config.WORKDIR_VAR}, else ../standalone next to this repository)")
+    parser.add_argument("--gpu", default=None,
+                        help="GPU device index used by ca (default: the one used by o2gpu-tune, saved in run_config.yaml)")
     parser.add_argument("--env-setup", default=None,
                         help="Shell snippet preparing the environment for ca/root, or 'none' (default: the one "
                              "used by o2gpu-tune, saved in run_config.yaml; for older runs the same automatic "
@@ -278,10 +277,12 @@ def main(argv=None, backend_factory=BenchmarkBackend):
     if not os.path.isdir(workdir):
         print(f"[ERROR] Not a directory: {workdir}")
         return 1
-    config = load_config(workdir)
     try:
-        child_env, _ = environment.resolve_and_load(resolve_env_setup(args.env_setup, config), os.path.realpath(TUNER_WORKDIR))
-    except RuntimeError as e:
+        run_config = load_config(workdir)
+        ca_dir = config.workdir(args.workdir or run_config.get("workdir"))
+        gpu = config.gpu(args.gpu) if args.gpu is not None else run_config.get("gpu")
+        child_env, _ = environment.resolve_and_load(resolve_env_setup(args.env_setup, run_config), ca_dir)
+    except (FileNotFoundError, RuntimeError, ValueError) as e:
         print(f"[ERROR] {e}")
         return 1
     print("\n========== EXTRACTING BEST CONFIGS ==========\n")
@@ -294,14 +295,13 @@ def main(argv=None, backend_factory=BenchmarkBackend):
     print("\n========== WRITING PARAM FILE ==========\n")
     dumps = {DEFAULT: os.path.join(workdir, "default.par"), OPTIMIZED: os.path.join(workdir, "optimized.par")}
     header_path = os.path.join(workdir, "optimized.h")
-    original_cwd = os.getcwd()
-    os.chdir(TUNER_WORKDIR)
-    param_file = os.path.realpath(str(config["parameter_file"]))
+    param_file = os.path.realpath(str(run_config["parameter_file"]))
     reshaped_config = reshape_config(merged_config, merged_user_attrs)
     try:
-        backend = backend_factory(workdir, backend=str(config["backend"]), num_runs=args.runs, env=child_env)
-        backend.dataset = config["dataset"]
-        backend.num_events = config["nEvents"]
+        backend = backend_factory(workdir, backend=str(run_config["backend"]), num_runs=args.runs, env=child_env,
+                                  ca_dir=ca_dir, gpu=gpu)
+        backend.dataset = run_config["dataset"]
+        backend.num_events = run_config["nEvents"]
         backend.update_param_file({}, param_file, dump_path=dumps[DEFAULT])
         backend.update_param_file(reshaped_config, param_file, modified_header_path=header_path, dump_path=dumps[OPTIMIZED])
         print(f"[INFO] Parameter file written to: {header_path}")
@@ -319,8 +319,6 @@ def main(argv=None, backend_factory=BenchmarkBackend):
     except Exception as e:
         print(f"[ERROR] Failed to test optimised configuration: {e}")
         return 1
-    finally:
-        os.chdir(original_cwd)
 
 
 if __name__ == "__main__":

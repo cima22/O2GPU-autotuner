@@ -19,11 +19,16 @@ o2gpu-analyze tuning_result_dir
 ```
 ## Detailed guide
 The tuner assumes that the repository has been cloned into the parent directory of the `standalone` directory that contains the `ca` executable. To personalize the execution, there are some environment variables that can be modified:
-- `TUNER_WORKDIR` to set the directory containing the `ca` executable.
+- `TUNER_WORKDIR` to set the directory of the standalone build: `ca`, `events/`, `include/GPU` and `share/GPU`. The tuner never writes there, and never changes its own working directory: `ca` and `root` run with this directory as their current directory.
 - `TUNER_PARAMETER_FILE` to set the parameter header file which will be used as base for the tuning, or `bundled` for the header bundled for the detected GPU vendor (`O2GPU_autotuner/defaults/defaultParamsAMD.h` or `defaultParamsNVIDIA.h`). On an AMD GPU, a header without `GPUCA_PAR_AMD_EUS_PER_CU` (i.e. an NVIDIA one) is rejected, because `ca` aborts with it. By default the base header is generated, see [Base parameters](#base-parameters).
-- `TUNER_DATASET` to set the tpc data dump to be used during tuning: the name of a directory in `$TUNER_WORKDIR/events/` (default `47kHz`). The tuner stops right away, listing the available datasets, if it does not exist.
+- `TUNER_DATASET` to set the tpc data dump to be used during tuning: the name of a directory in `$TUNER_WORKDIR/events/`. There is no default: the tuner stops right away, listing the available datasets, if none is given or it does not exist.
 - `TUNER_ENV_SETUP` to set the shell command that loads the environment of `ca`, or `none` (see below).
 - `TUNER_O2_DIR` to set the O2 checkout whose `prepare.sh` loads the environment of `ca` (see below).
+- `TUNER_GPU` to set the GPU device index used by `ca` (`--gpuDevice`) and by the device queries (default: `ca`'s automatic choice).
+- `TUNE_SPACE_DIR` to set the directory of the tune spaces (default: `O2GPU_autotuner/tune_spaces`).
+- `OUTPUT_DIR` to set the output directory (default: `./tuning_results`).
+
+Each setting is resolved when a command starts: command-line option, else environment variable, else default (`O2GPU_autotuner/config.py`).
 
 ### Environment for `ca`
 `ca`, `root`, the profilers and `hipcc`/`nvcc` need the O2 standalone environment, loaded with `GPU/GPUTracking/Standalone/cmake/prepare.sh` from the O2 checkout. That script also sets `PYTHONHOME`/`PYTHONPATH` for ALICE's own Python, which breaks any other Python started in the same shell, including this tool. Therefore, **do not source it in the shell where you run the tuner**: the tuner loads it by itself.
@@ -55,6 +60,20 @@ To run `ca` by hand without polluting your shell, use a subshell:
 - `--backend` to force a backend: `auto`, `nvidia`, `amd`.
 - `--parameter-file` to set the parameter header used as the base of the tuning, or `bundled` (default: `$TUNER_PARAMETER_FILE`, else generated from `ca`, see [Base parameters](#base-parameters)).
 - `--env-setup` to set the command that loads the environment of `ca` (default: `$TUNER_ENV_SETUP`).
+- `--workdir` to set the directory of the standalone build (default: `$TUNER_WORKDIR`).
+- `--gpu` to set the GPU device index (default: `$TUNER_GPU`).
+- `--tune-spaces` to set the directory of the tune spaces (default: `$TUNE_SPACE_DIR`).
+
+#### Files of a run
+A run writes only to its output directory. Its scratch files are in `<output>/work/`: the header of the current trial, the binary parameter dump `ca` loads (`parameters.out`) and the RTC cache (`rtccache/`, emptied when a run starts). The device queries compile their small programs in a private temporary directory.
+
+#### Several runs at once
+Runs can share a build and a node; give each its own output directory and GPU, e.g. on a node with 8 GPUs:
+```bash
+for g in 0 1 2 3; do
+  nohup o2gpu-tune --dataset reference_20kHz --gpu $g --output tuning_gpu$g --time-budget 8h > tuning_gpu$g.log 2>&1 &
+done
+```
 
 
 ### Base parameters
@@ -78,6 +97,7 @@ Validation runs `ca` alternately with the default and optimised parameters (ABBA
 - `--warmup` discarded warm-up rounds (default 1).
 - `--confidence` confidence level of the interval (default 0.95).
 - `--env-setup` command that loads the environment of `ca` (default: the one saved by `o2gpu-tune` in `run_config.yaml`, else `$TUNER_ENV_SETUP`).
+- `--workdir` / `--gpu` the standalone build and the GPU to validate with (default: those of the tuning, saved in `run_config.yaml`).
 
 Every round recompiles the kernels (RTC), so each round costs a compilation plus a run per configuration.
 Raw samples are saved to `validation_samples.csv` and the statistics to `validation_summary.yaml`. The exit code is 1 on a significant slowdown or an error.
@@ -97,7 +117,7 @@ Verdict: IMPROVEMENT
 ====================================
 ```
 ### Tune spaces
-The tuners optimises multiple ensemble of kernels (steps) at the same time. For a correct optimisation, these steps must be independent, i.e. they must not run at the same time on the GPU. The kernels within the same step can run concurrently. To specify a step, it is necesassary to create a directory containing one `yaml` file for each step. The default steps are present in `O2GPU_autotuner/tune_spaces`. To specify a new tune space directory, it is necessary to export the `TUNE_SPACE_DIR` env variable. \
+The tuners optimises multiple ensemble of kernels (steps) at the same time. For a correct optimisation, these steps must be independent, i.e. they must not run at the same time on the GPU. The kernels within the same step can run concurrently. To specify a step, it is necesassary to create a directory containing one `yaml` file for each step. The default steps are present in `O2GPU_autotuner/tune_spaces`. To use another tune space directory, pass `--tune-spaces` or export `TUNE_SPACE_DIR`. \
 The `block_size` parameter can be of two types:
 - `type: values`: it expects also the field `values` that specifies the admissible values. Only multiples of warp size will be accepted. \
   Example where `CompressionKernels_step0attached` will be tested with these values for `block size` (on AMD GPUs, only multiples of 64 will be evaluated):
@@ -129,7 +149,7 @@ Install the package with the test dependencies once (needs pip >= 21.3):
 cd O2GPU-autotuner
 python3 -m pip install --user -e ".[dev]"
 ```
-Run the tests from the repository root (`TUNER_ENV_SETUP` and `TUNER_O2_DIR` from your shell are ignored by the unit tests):
+Run the tests from the repository root (the `TUNER_*`, `TUNE_SPACE_DIR` and `OUTPUT_DIR` variables of your shell are ignored by the unit tests):
 ```bash
 python3 -m pytest                          # whole unit suite (~20 s)
 python3 -m pytest -v                       # one line per test
@@ -145,13 +165,14 @@ A successful run ends with `N passed, 8 deselected`; the **deselected** tests ar
 | `test_param_header.py` | rewriting launch bounds and `PAR_` macros in the parameter headers |
 | `test_trace_parsing.py` | nsys / rocprof trace parsing (every trace in `tests/fixtures` is checked) |
 | `test_step_timing.py` | splitting traces into events, step durations, exact kernel matching (also of kernels set through links) |
-| `test_logs.py` | detection of kernels failing RTC, wall-time parsing |
+| `test_logs.py` | detection of kernels failing RTC, wall-time parsing, `ca`/`root` commands (run in the build directory, on the selected GPU, writing only to the run's own folder) |
 | `test_step_tuner.py` | sampling of block sizes / blocks per SM, block-size cap, pruning, resuming studies, the default configuration as trial 0 |
 | `test_orchestrator.py` | every failure path of a tuning iteration and of the trial-0 baseline |
 | `test_analyze.py` | best-config extraction, interleaved validation, `o2gpu-analyze` end to end |
 | `test_comparison.py` | Welch's t-test wiring, verdicts, confidence-interval coverage |
 | `test_base_header.py` | base header generated from `ca`'s printout: parsing, links from `GPUParameters.csv` and `_kernel_groups.yaml`, tune spaces checked against it |
-| `test_environment.py` | environment of `ca`: capture, `TUNER_ENV_SETUP` / `TUNER_O2_DIR` / CMake-cache derivation, use for child processes; GPU vendor detection |
+| `test_environment.py` | environment of `ca`: capture, `TUNER_ENV_SETUP` / `TUNER_O2_DIR` / CMake-cache derivation, use for child processes; GPU vendor detection and device queries |
+| `test_config.py` | settings: option, else environment variable, else default, resolved when a command starts; `run_config.yaml` |
 
 The fixtures in `tests/fixtures` are real AMD traces and logs and synthetic NVIDIA ones; see `tests/fixtures/README.md`. To create a fixture from a new profiler output, use `tools/make_fixtures.py`.
 

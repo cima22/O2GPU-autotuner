@@ -86,11 +86,12 @@ def fake_backend():
 
 @pytest.fixture(autouse=True)
 def _isolate_tuner_environment(request, monkeypatch):
-    """Unit tests must not depend on the user's TUNER_ENV_SETUP / TUNER_O2_DIR / TUNER_WORKDIR
-    (typically exported in the shell running pytest). The GPU smoke test needs them, so it is exempt."""
+    """Unit tests must not depend on the user's tuner settings (typically exported in the shell running pytest):
+    they are read when a setting is resolved (config.py), not at import. The GPU tests need them, so they are exempt."""
     if request.node.get_closest_marker("gpu"):
         return
-    for var in ("TUNER_ENV_SETUP", "TUNER_O2_DIR"):
+    for var in ("TUNER_ENV_SETUP", "TUNER_O2_DIR", "TUNER_WORKDIR", "TUNER_DATASET", "TUNER_PARAMETER_FILE",
+                "TUNER_GPU", "TUNE_SPACE_DIR", "OUTPUT_DIR"):
         monkeypatch.delenv(var, raising=False)
 
 

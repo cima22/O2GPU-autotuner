@@ -210,12 +210,67 @@ def test_unknown_vendor_is_an_error(tmp_path, monkeypatch):
         BenchmarkBackend(str(tmp_path / "out"))
 
 
-def test_device_query_warns_on_fallback(capsys):
-    assert BenchmarkBackend._device_query("echo 'hipcc: not found' >&2; exit 127", None, "warp size", int, 64) == 64
+def fake_compiler(tmp_path, name, program_output, fail=False):
+    """A `name` (hipcc / nvcc) on a PATH of its own: copies the query source next to the program it "builds" (so
+    tests can read it) and makes a program printing `program_output`; or fails like a broken toolchain."""
+    tools = tmp_path / "bin"
+    tools.mkdir(exist_ok=True)
+    body = ('echo "fatal error: hip/hip_runtime.h: No such file" >&2; exit 1' if fail else
+            f'cp "$1" "{tmp_path}/source"; printf \'#!/bin/sh\\necho "{program_output}"\\n\' > "$3"; chmod +x "$3"')
+    (tools / name).write_text(f"#!/bin/sh\n{body}\n")
+    (tools / name).chmod(0o755)
+    return {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"}
+
+
+def test_device_query_compiles_and_parses(tmp_path):
+    env = fake_compiler(tmp_path, "hipcc", "64 60 2560 1024 65536 65536 32")
+    props = BenchmarkBackend._device_query("amd", env, device=3)
+    assert props == {"warp_size": 64, "multiprocessors": 60, "max_threads_per_sm": 2560, "max_threads_per_block": 1024,
+                     "registers_per_sm": 65536, "shared_mem_per_sm": 65536, "max_blocks_per_sm": 32}
+    source = (tmp_path / "source").read_text()
+    assert "hipGetDeviceProperties(&p, 3)" in source   # the selected GPU, not always device 0
+
+
+def test_device_query_builds_in_a_private_directory(tmp_path):
+    # Regression: the query programs were written to fixed /tmp paths shared by every run and user on the node.
+    env = fake_compiler(tmp_path, "nvcc", "32 132 2048 1024 65536 233472 32")
+    tools = tmp_path / "bin"
+    (tools / "nvcc").write_text((tools / "nvcc").read_text().replace('cp "$1"', 'echo "$1" > "' + str(tmp_path) + '/where"; cp "$1"'))
+    assert BenchmarkBackend._device_query("nvidia", env)["warp_size"] == 32
+    used = (tmp_path / "where").read_text().strip()
+    assert os.path.basename(os.path.dirname(used)).startswith("o2gpu_device_query_") and not os.path.exists(used)
+
+
+@pytest.mark.parametrize("fail, output", [(True, ""), (False, "garbage"), (False, "64 60")])
+def test_device_query_warns_on_fallback(tmp_path, capsys, fail, output):
+    env = fake_compiler(tmp_path, "hipcc", output, fail=fail)
+    assert BenchmarkBackend._device_query("amd", env) is None
     out = capsys.readouterr().out
-    assert "Could not query the GPU's warp size" in out and "hipcc: not found" in out
-    assert BenchmarkBackend._device_query("echo 32", None, "warp size", lambda o: int(o.strip()), 64) == 32
-    assert BenchmarkBackend._device_query("echo garbage", None, "warp size", lambda o: int(o.strip()), 64) == 64
+    assert "[WARN] Could not query the properties of GPU 0 with hipcc" in out
+    if fail:
+        assert "No such file" in out
+
+
+def test_device_query_without_compiler(tmp_path, capsys):
+    assert BenchmarkBackend._device_query("amd", {"PATH": str(tmp_path)}) is None
+    assert "Could not query" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("vendor, output, expected", [
+    ("amd", "64 60 2560 1024 65536 65536 32",
+     (64, {"max_threads_per_sm": 2560, "max_threads_per_block": 1024, "registers_per_sm": -1, "shared_mem_per_sm": 65536, "max_blocks_per_sm": 24})),
+    ("nvidia", "32 132 2048 1024 65536 233472 32",
+     (32, {"max_threads_per_sm": 2048, "max_threads_per_block": 1024, "registers_per_sm": 65536, "shared_mem_per_sm": 233472, "max_blocks_per_sm": 32})),
+])
+def test_device_limits(tmp_path, vendor, output, expected):
+    env = fake_compiler(tmp_path, "hipcc" if vendor == "amd" else "nvcc", output)
+    assert BenchmarkBackend.device_limits(vendor, env) == expected
+
+
+def test_device_limits_defaults(tmp_path):
+    env = fake_compiler(tmp_path, "hipcc", "", fail=True)
+    warp, limits = BenchmarkBackend.device_limits("amd", env)
+    assert warp == 64 and limits["max_threads_per_sm"] == 2048 and limits["registers_per_sm"] == -1
 
 
 def test_profiler_check_uses_env(tmp_path):

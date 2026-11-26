@@ -49,6 +49,7 @@ def make_workdir(studies):
         (workdir / "run_config.yaml").write_text(yaml.safe_dump({
             "output": str(workdir), "dataset": "ds", "nEvents": 2, "trials": 6, "startup": 2,
             "time_budget": "30m", "parameter_file": str(tmp_path / "hdr.h"), "backend": "nvidia",
+            "workdir": str(tmp_path), "gpu": None,
         }))
         (tmp_path / "hdr.h").write_text("")
         return workdir, best
@@ -137,7 +138,6 @@ def test_measure_interleaved_without_wall_time_fails():
 
 def run_main(make_workdir, tmp_path, monkeypatch, default_ms, optimized_ms, argv=()):
     workdir, _ = make_workdir(tmp_path)
-    monkeypatch.setattr(analyze, "TUNER_WORKDIR", str(tmp_path))
     be = FakeBackend()
     real = workdir.resolve()
     be.wall_times = {str(real / "default.par"): [[x] for x in default_ms],
@@ -175,10 +175,38 @@ def test_main_noise_is_no_difference(make_workdir, tmp_path, monkeypatch, capsys
     assert "Verdict: NO SIGNIFICANT DIFFERENCE" in capsys.readouterr().out
 
 
-def test_main_restores_cwd(make_workdir, tmp_path, monkeypatch):
+def test_main_keeps_cwd(make_workdir, tmp_path, monkeypatch):
     before = tmp_path.cwd()
     run_main(make_workdir, tmp_path, monkeypatch, [100, 101], [90, 91], ["--repeats", "2", "--warmup", "0"])
     assert tmp_path.cwd() == before
+
+
+@pytest.mark.parametrize("argv, expected", [([], (None, None)), (["--workdir", "{ca}", "--gpu", "3"], ("{ca}", 3))])
+def test_main_uses_the_tuning_ca_dir_and_gpu(make_workdir, tmp_path, argv, expected):
+    """o2gpu-analyze validates with the ca and GPU of the tuning (run_config.yaml), unless overridden."""
+    workdir, _ = make_workdir(tmp_path)
+    config = yaml.safe_load((workdir / "run_config.yaml").read_text())
+    tuning_ca = tmp_path / "tuning_build"
+    tuning_ca.mkdir()
+    config.update(workdir=str(tuning_ca), gpu=5)
+    (workdir / "run_config.yaml").write_text(yaml.safe_dump(config))
+    other = tmp_path / "other_build"
+    other.mkdir()
+    received = {}
+
+    def factory(out, backend, num_runs=None, env=None, ca_dir=None, gpu=None):
+        received.update(ca_dir=ca_dir, gpu=gpu)
+        return FakeBackend()
+
+    analyze.main([str(workdir), "--repeats", "2", "--warmup", "0", *[a.format(ca=other) for a in argv]], backend_factory=factory)
+    want_ca, want_gpu = expected
+    assert received == {"ca_dir": str(other.resolve()) if want_ca else str(tuning_ca.resolve()),
+                        "gpu": want_gpu if want_gpu is not None else 5}
+
+
+def test_main_without_run_config(tmp_path, capsys):
+    assert analyze.main([str(tmp_path)], backend_factory=None) == 1
+    assert "No config found" in capsys.readouterr().out
 
 
 def test_main_missing_directory(tmp_path):
@@ -199,10 +227,9 @@ def test_parse_args_defaults():
 @pytest.mark.parametrize("argv, expected", [([], 12), (["--runs", "3"], 3)])
 def test_main_passes_runs_to_backend(make_workdir, tmp_path, monkeypatch, argv, expected):
     workdir, _ = make_workdir(tmp_path)
-    monkeypatch.setattr(analyze, "TUNER_WORKDIR", str(tmp_path))
     received = {}
 
-    def factory(out, backend, num_runs=None, env=None):
+    def factory(out, backend, num_runs=None, env=None, **kwargs):
         received["num_runs"] = num_runs
         return FakeBackend()
 
@@ -229,10 +256,9 @@ def test_main_passes_tuning_environment_to_backend(make_workdir, tmp_path, monke
     config = yaml.safe_load((workdir / "run_config.yaml").read_text())
     config["env_setup"] = f"source {setup}"
     (workdir / "run_config.yaml").write_text(yaml.safe_dump(config))
-    monkeypatch.setattr(analyze, "TUNER_WORKDIR", str(tmp_path))
     received = {}
 
-    def factory(out, backend, num_runs=None, env=None):
+    def factory(out, backend, num_runs=None, env=None, **kwargs):
         received["env"] = env
         return FakeBackend()
 
@@ -244,7 +270,6 @@ def test_main_passes_tuning_environment_to_backend(make_workdir, tmp_path, monke
 
 def test_main_failing_env_setup_stops_early(make_workdir, tmp_path, monkeypatch, capsys):
     workdir, _ = make_workdir(tmp_path)
-    monkeypatch.setattr(analyze, "TUNER_WORKDIR", str(tmp_path))
 
     def factory(*args, **kwargs):
         raise AssertionError("backend must not be created when the environment setup fails")

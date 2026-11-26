@@ -4,7 +4,7 @@ import re
 import pytest
 
 from O2GPU_autotuner import base_header as bh
-from O2GPU_autotuner import tune
+from O2GPU_autotuner import config, tune
 from O2GPU_autotuner.benchmark_backend.parsing import rewrite_header
 from conftest import FIXTURES
 
@@ -50,7 +50,7 @@ def generated():
 
 @pytest.fixture(scope="module")
 def spaces():
-    return tune.load_spaces(tune.TUNE_SPACE_DIR, tune.discover_steps(tune.TUNE_SPACE_DIR))
+    return tune.load_spaces(config.tune_space_dir(), tune.discover_steps(config.tune_space_dir()))
 
 
 # ---------------------------------------------------------------- parsing ca's printout

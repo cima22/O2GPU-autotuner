@@ -3,7 +3,7 @@
     python3 -m pytest -m gpu -s tests/test_gpu_detect.py
 
 `-s` shows the report. Uses the same environment as o2gpu-tune: TUNER_ENV_SETUP, else TUNER_O2_DIR, else the
-CMake cache of the build in TUNER_WORKDIR (with o2gpu-tune's default when unset). Run it from a clean shell, without sourcing prepare.sh.
+CMake cache of the build in TUNER_WORKDIR (with o2gpu-tune's default when unset). TUNER_GPU selects the GPU. Run it from a clean shell, without sourcing prepare.sh.
 Takes well under a minute (a few small hipcc/nvcc compilations).
 """
 import glob
@@ -13,7 +13,7 @@ import subprocess
 
 import pytest
 
-from O2GPU_autotuner import environment
+from O2GPU_autotuner import config, environment
 from O2GPU_autotuner.benchmark_backend.benchmarkBackend import BenchmarkBackend
 
 pytestmark = pytest.mark.gpu
@@ -23,8 +23,7 @@ TOOLS = ["python3", "nvidia-smi", "rocm-smi", "rocminfo", "hipcc", "nvcc", "rocp
 
 @pytest.fixture(scope="module")
 def prepared_env():
-    from O2GPU_autotuner.tune import TUNER_WORKDIR   # same default as o2gpu-tune
-    env, setup = environment.resolve_and_load(None, os.path.realpath(TUNER_WORKDIR))
+    env, setup = environment.resolve_and_load(None, config.workdir())   # same default as o2gpu-tune
     print(f"\n[setup] {setup or 'none: the current environment'}")
     return env
 
@@ -95,23 +94,20 @@ def test_vendor_and_model(vendor):
 
 
 def test_device_limits(vendor, prepared_env, capsys):
-    """The queries run hipcc/nvcc in the prepared environment, as o2gpu-tune does. Fails if any fell back to a default."""
-    if vendor == "amd":
-        values = {"warp size": BenchmarkBackend._AMD_get_warp_size(prepared_env),
-                  "compute units": BenchmarkBackend._AMD_get_number_of_compute_units(prepared_env),
-                  **BenchmarkBackend._AMD_get_sm_limits(prepared_env)}
-    else:
-        values = {"warp size": BenchmarkBackend._NVIDIA_get_warp_size(),
-                  "SMs": BenchmarkBackend._NVIDIA_get_number_of_streaming_multiprocessors(prepared_env),
-                  **BenchmarkBackend._NVIDIA_get_sm_limits(prepared_env)}
+    """The query compiles a program with hipcc/nvcc in the prepared environment, as o2gpu-tune does.
+    Fails if it fell back to defaults."""
+    device = config.gpu() or 0
+    props = BenchmarkBackend._device_query(vendor, prepared_env, device)
+    warp, limits = BenchmarkBackend.device_limits(vendor, prepared_env, device)
     warnings = capsys.readouterr().out
     with capsys.disabled():
-        print("\n[limits]")
-        for name, value in values.items():
+        print(f"\n[device {device}] queried properties:")
+        for name, value in (props or {}).items():
             print(f"  {name:<22} {value}")
+        print(f"[limits used by the tuner] warp size {warp}, {limits}")
         if warnings:
             print(warnings)
-    assert "[WARN]" not in warnings, "a device query failed and a default was used (see above)"
+    assert props is not None and "[WARN]" not in warnings, "the device query failed and defaults were used (see above)"
 
 
 def test_profiler(vendor, prepared_env):
@@ -126,21 +122,17 @@ def test_base_header_from_ca(vendor, prepared_env, tmp_path):
     O2's GPUParameters.csv, and every tune-space entry exists in the result. Needs ca in TUNER_WORKDIR."""
     import time
     from O2GPU_autotuner import base_header, tune
-    workdir = os.path.realpath(tune.TUNER_WORKDIR)
+    workdir = config.workdir()
     if not os.path.exists(os.path.join(workdir, "ca")):
         pytest.skip(f"no ca in {workdir}")
     backend = object.__new__(BenchmarkBackend)   # skip the device queries done above
     backend.env, backend.vRAM, backend.gpu_lang = prepared_env, 13000000000, "HIP" if vendor == "amd" else "CUDA"
-    cwd = os.getcwd()
-    os.chdir(workdir)
-    try:
-        t0 = time.time()
-        path = tune.generate_base_header(backend, str(tmp_path), environment.find_o2_dir(workdir))
-        elapsed = time.time() - t0
-    finally:
-        os.chdir(cwd)
+    backend.ca_dir, backend.gpu = workdir, config.gpu()
+    t0 = time.time()
+    path = tune.generate_base_header(backend, str(tmp_path), environment.find_o2_dir(workdir))
+    elapsed = time.time() - t0
     text = open(path).read()
-    spaces = tune.load_spaces(tune.TUNE_SPACE_DIR, tune.discover_steps(tune.TUNE_SPACE_DIR))
+    spaces = tune.load_spaces(config.tune_space_dir(), tune.discover_steps(config.tune_space_dir()))
     print(f"\n[base header] {len(base_header.parse_defines(text))} defines in {elapsed:.1f} s")
     assert base_header.missing_names(text, spaces) == [], base_header.format_missing(base_header.missing_names(text, spaces), path)
     assert elapsed < 30, "printing the launch bounds should not RTC-compile"

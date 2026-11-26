@@ -1,3 +1,5 @@
+import os
+
 import numpy as np
 import pytest
 
@@ -74,17 +76,26 @@ def test_no_wall_times():
 
 # ---------------------------------------------------------------- RTC logs
 
+def bare_backend(ca_dir, output, gpu=None):
+    """A BenchmarkBackend without GPU detection and device queries."""
+    backend = object.__new__(BenchmarkBackend)
+    backend.output_folder, backend.env, backend.ca_dir, backend.gpu = str(output), None, str(ca_dir), gpu
+    backend.scratch = str(output / "work")
+    backend.param_dump, backend.rtc_cache_dir = str(output / "work" / "parameters.out"), str(output / "work" / "rtccache")
+    backend.gpu_lang, backend.vRAM, backend.num_events, backend.num_runs = "HIP", 1, None, 3
+    backend.benchmark_backend_log = str(output / "benchmark_backend.log")
+    (output / "work").mkdir(exist_ok=True)
+    return backend
+
+
 def test_rtc_keeps_every_attempt_in_history(tmp_path, monkeypatch):
     # Regression: rtc.log was rewritten on every compile and never copied anywhere, so only the last
     # failure survived. rtc.log must still hold only the latest attempt: failing kernels are read from it.
-    monkeypatch.chdir(tmp_path)
     ca = tmp_path / "ca"
     ca.write_text('#!/bin/sh\nn=$(cat attempt 2>/dev/null || echo 0); n=$((n+1)); echo $n > attempt\n'
                   'echo "error in attempt $n"; exit 1\n')
     ca.chmod(0o755)
-    backend = object.__new__(BenchmarkBackend)   # no GPU detection
-    backend.output_folder, backend.env, backend.param_dump = str(tmp_path), None, "parameters.out"
-    backend.gpu_lang, backend.vRAM = "HIP", 1
+    backend = bare_backend(tmp_path, tmp_path)
     for _ in range(2):
         with pytest.raises(RuntimeError, match="return code 1"):
             backend.rtc()
@@ -94,3 +105,56 @@ def test_rtc_keeps_every_attempt_in_history(tmp_path, monkeypatch):
     assert history.count("===== RTC ") == 2
     assert history.index("error in attempt 1") < history.index("error in attempt 2")
     assert history.count("Benchmark crashed") == 2
+
+
+# ---------------------------------------------------------------- a run touches only its own files
+
+def recording_ca(ca_dir):
+    """A fake ca recording its arguments and current directory, printing a wall time."""
+    ca = ca_dir / "ca"
+    ca.write_text('#!/bin/sh\necho "cwd=$(pwd)" > "$(dirname "$0")/ca_call"; echo "$@" >> "$(dirname "$0")/ca_call"\n'
+                  'echo "Total Wall Time: 1000 us"\n')
+    ca.chmod(0o755)
+    return ca_dir / "ca_call"
+
+
+@pytest.mark.parametrize("gpu", [None, 2])
+def test_ca_runs_in_its_directory_on_the_selected_gpu(tmp_path, gpu):
+    ca_dir, output = tmp_path / "build", tmp_path / "run"
+    ca_dir.mkdir(), output.mkdir()
+    call = recording_ca(ca_dir)
+    backend = bare_backend(ca_dir, output, gpu)
+    backend.rtc()
+    cwd, args = call.read_text().splitlines()
+    assert cwd == f"cwd={ca_dir}"
+    assert ("--gpuDevice 2" in args) == (gpu == 2)
+    # the parameter dump and the RTC cache of this run, not ./parameters.out and ./rtccache of the build
+    assert f"--RTCTECHloadLaunchBoundsFromFile {output}/work/parameters.out" in args
+    assert f"--RTCTECHcacheFolder {output}/work/rtccache/" in args
+    backend.get_sync_wall_times(dump=str(output / "x.par"), dataset="ds")
+    cwd, args = call.read_text().splitlines()
+    assert cwd == f"cwd={ca_dir}" and "-e ds" in args and ("--gpuDevice 2" in args) == (gpu == 2)
+    assert sorted(p.name for p in ca_dir.iterdir()) == ["ca", "ca_call"]   # nothing written into the build
+
+
+def test_parameter_dump_written_without_shell(tmp_path):
+    """The ROOT dump gets its input on stdin, with absolute paths, from the ca directory."""
+    ca_dir, output = tmp_path / "build", tmp_path / "run"
+    ca_dir.mkdir(), output.mkdir()
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    (tools / "root").write_text(f'#!/bin/sh\necho "cwd=$(pwd) args=$*" > {tmp_path}/root_call; cat >> {tmp_path}/root_call\n')
+    (tools / "root").chmod(0o755)
+    header = tmp_path / "base params.h"   # a space would have broken the old shell command
+    header.write_text("#define GPUCA_LB_GPUTPCA 256, 2\n")
+    backend = bare_backend(ca_dir, output)
+    backend.env = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"}
+    backend.update_param_file({"A": {"block_size": 128, "blocks_per_sm": 0}}, str(header), dump_path=str(output / "d.par"))
+    call = (tmp_path / "root_call").read_text().splitlines()
+    rewritten = output / "work" / "base params.h"
+    assert call[0] == f"cwd={ca_dir} args=-l -b"
+    assert call[1:] == [f'#define PARAMETER_FILE "{rewritten}"', f'gInterpreter->AddIncludePath("{ca_dir}/include/GPU");',
+                        f'.x {ca_dir}/share/GPU/tools/dumpGPUDefParam.C("{output}/d.par")', ".q"]
+    assert rewritten.read_text() == "#define GPUCA_LB_GPUTPCA 128\n"
+    assert header.read_text() == "#define GPUCA_LB_GPUTPCA 256, 2\n"   # the base header is never overwritten
+    assert sorted(p.name for p in output.iterdir()) == ["work"]
