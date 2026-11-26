@@ -127,16 +127,25 @@ def split_events(trace, last_kernel=LAST_KERNEL):
     return views
 
 
+_KERNEL_ID = re.compile(r"\bkrnl_\w+")
+
+
+def kernel_id(name):
+    """The `krnl_<X>` name in a trace kernel name (ignoring a signature or suffix around it), else None."""
+    m = _KERNEL_ID.search(str(name))
+    return m.group(0) if m else None
+
+
 def step_durations_ms(events, kernel_names):
-    """Per event, the span (ms) from the earliest start to the latest end of the kernels
-    whose name contains any of `kernel_names`. Events without such kernels are skipped."""
-    kernel_names = list(kernel_names)
-    if not kernel_names:
+    """Per event, the span (ms) from the earliest start to the latest end of the kernels named exactly one of
+    `kernel_names` (krnl_<X>, e.g. krnl_GPUTPCExtrapolationTracking, which does not match
+    krnl_GPUTPCExtrapolationTrackingCopyNumbers). Events without such kernels are skipped."""
+    names = set(kernel_names)
+    if not names:
         return np.array([])
-    pattern = "|".join(re.escape(k) for k in kernel_names)
     durations = []
     for view in events:
-        sub = view[view["Kernel_Name"].str.contains(pattern, regex=True)]
+        sub = view[view["Kernel_Name"].map(kernel_id).isin(names)]
         if not sub.empty:
             durations.append((sub["EndNs"].max() - sub["StartNs"].min()) / 1e6)
     return np.array(durations, dtype=float)

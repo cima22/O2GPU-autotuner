@@ -272,6 +272,7 @@ def resolve_env_setup(cli_value, config):
     return None
 
 def main(argv=None, backend_factory=BenchmarkBackend):
+    environment.line_buffered_output()
     args = parse_args(argv)
     workdir = os.path.realpath(args.directory)
     if not os.path.isdir(workdir):

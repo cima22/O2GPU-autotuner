@@ -192,3 +192,43 @@ def test_baseline_without_time_is_not_recorded(setup):
     be.step_value = float("nan")
     assert orch.run_baseline(DEFAULTS) == 0
     assert all(t.study.trials == [] for t in tuners.values())
+
+
+# ---------------------------------------------------------------- kernels set through links
+
+def linked_setup(tmp_path):
+    """mergerTrackFit sets the launch bounds of the three TrackFit variants through a link in the header,
+    tracklet those of the StreamCompaction-like kernel Scan through PAR_X."""
+    be = FakeBackend()
+    spaces = {"mergerTrackFit": {"GMMergerTrackFit": {"block_size": {"type": "values", "values": [64, 128]}}},
+              "tracklet": SPACES["tracklet"]}
+    kernels = {"mergerTrackFit": {f"krnl_GPUTPCGMMergerTrackFit{v}": "GMMergerTrackFit" for v in ("", "_def", "_rebuild", "_retry")},
+               "tracklet": {"krnl_GPUTPCTrackletConstructor": "TrackletConstructor", "krnl_GPUTPCScan": "PAR_X"}}
+    tuners = {n: StepTuner(n, s, be, str(tmp_path), startup=1, storage=None, kernels=kernels[n]) for n, s in spaces.items()}
+    return Orchestrator(str(tmp_path), tuners, be, "hdr.h"), tuners, be
+
+
+def test_failing_linked_kernel_is_attributed_to_its_step(tmp_path):
+    # Regression: a failure in GMMergerTrackFit_def matched no step, so every step was marked bad.
+    orch, tuners, be = linked_setup(tmp_path)
+    be.rtc_plan = [RuntimeError("RTC failed"), None]
+    be.detect = {"GMMergerTrackFit_def"}
+    orch.run_iteration()
+    assert last(tuners, "mergerTrackFit")[1] == math.inf and last(tuners, "tracklet") == (TrialState.COMPLETE, 1.0)
+    assert "GMMergerTrackFit" in tuners["mergerTrackFit"].cache_block_size_limit
+
+
+def test_failing_kernel_set_by_par_marks_its_step_without_cap(tmp_path):
+    orch, tuners, be = linked_setup(tmp_path)
+    be.rtc_plan = [RuntimeError("RTC failed"), None]
+    be.detect = {"Scan"}
+    orch.run_iteration()
+    assert last(tuners, "tracklet")[1] == math.inf and last(tuners, "mergerTrackFit") == (TrialState.COMPLETE, 1.0)
+    assert tuners["tracklet"].cache_block_size_limit == {}
+
+
+def test_steps_are_timed_on_their_kernels(tmp_path):
+    orch, tuners, be = linked_setup(tmp_path)
+    orch.run_iteration()
+    timed = {c[1]: c[2] for c in be.calls if c[0] == "compute_step_mean_time"}
+    assert timed == {n: list(t.kernels) for n, t in tuners.items()}

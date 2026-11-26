@@ -157,3 +157,14 @@ def resolve_and_load(explicit=None, workdir=None):
         return load_env(setup), setup
     except RuntimeError as e:
         raise RuntimeError(f"{e}\n(setup from {origin}; set {ENV_VAR} to override it, or {ENV_VAR}=none to disable it)") from e
+
+
+def line_buffered_output():
+    """Write stdout/stderr line by line also when redirected to a file (e.g. `nohup o2gpu-tune ... > log &`),
+    where Python would otherwise buffer them in large blocks and the log stays empty for a long time."""
+    import sys
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(line_buffering=True)
+        except (AttributeError, ValueError):   # replaced stream (e.g. pytest capture)
+            pass

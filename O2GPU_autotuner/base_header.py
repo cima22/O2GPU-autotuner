@@ -172,6 +172,31 @@ def missing_names(header_text, spaces):
     return problems
 
 
+def kernel_for(name):
+    """Name in the profiler trace of the kernel of a tune-space entry, e.g. krnl_GPUTPCTrackletSelector."""
+    return "krnl_" + macro_for(name)[len("GPUCA_LB_"):]
+
+
+def step_kernels(header_text, space):
+    """{kernel name in the trace: tune-space entry} for every kernel whose launch bounds the entries of `space` set:
+    the kernel of each entry, and each kernel whose GPUCA_LB_ macro links to an entry's macro in the header, e.g. the
+    three GMMergerTrackFit variants for GMMergerTrackFit, the StreamCompaction kernels for PAR_CF_SCAN_WORKGROUP_SIZE."""
+    raw = {macro: value.strip() for macro, value in parse_defines(header_text)}
+    entry_of_macro = {macro_for(name): name for name in space or {}}
+    kernels = {kernel_for(name): name for name in space or {} if not name.startswith("PAR_")}
+    for macro in raw:
+        if not macro.startswith("GPUCA_LB_"):
+            continue
+        chain, value = [macro], raw[macro]
+        while value in raw and value not in chain:   # follow the links, stopping at a cycle
+            chain.append(value)
+            value = raw[value]
+        entry = next((entry_of_macro[m] for m in chain if m in entry_of_macro), None)
+        if entry is not None:
+            kernels.setdefault("krnl_" + macro[len("GPUCA_LB_"):], entry)
+    return kernels
+
+
 def resolved_defines(header_text):
     """{macro: value} of the header, a value that is just another macro replaced by that macro's value."""
     values = {macro: value.strip() for macro, value in parse_defines(header_text)}

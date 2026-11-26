@@ -83,10 +83,13 @@ class Orchestrator:
         for kernel_name in bad_kernels:
             self._log(f"Detected failing kernel: {kernel_name}")
             for sTuner in active:
-                if kernel_name in sTuner.get_kernel_names():
-                    sTuner.update_cache_block_size_limit(kernel_name)
-                    sTuner.bad_iteration = True
-                    self._log(f"Marking tuner as BAD: {sTuner.name}")
+                entry = sTuner.entry_of_kernel(f"krnl_GPUTPC{kernel_name}")
+                if entry is None:
+                    continue
+                if entry in sTuner.params:   # a kernel entry (not PAR_*): cap its block size
+                    sTuner.update_cache_block_size_limit(entry)
+                sTuner.bad_iteration = True
+                self._log(f"Marking tuner as BAD: {sTuner.name} ({entry})")
 
         active = self._active_tuners()
         if not active:
@@ -118,7 +121,7 @@ class Orchestrator:
             if sTuner.bad_iteration:
                 self.timings[sTuner.name] = float("inf")
                 continue
-            mean, _ = self.backend.compute_step_mean_time(sTuner.name, sTuner.get_flat_params())
+            mean, _ = self.backend.compute_step_mean_time(sTuner.name, sTuner.get_flat_params(), kernel_names=list(sTuner.kernels))
             self.timings[sTuner.name] = mean
         self._log("Timing summary:")
         for k, v in self.timings.items():
@@ -144,7 +147,7 @@ class Orchestrator:
             return 0
         recorded = 0
         for sTuner in tuners:
-            mean, _ = self.backend.compute_step_mean_time(sTuner.name, sTuner.get_flat_params())
+            mean, _ = self.backend.compute_step_mean_time(sTuner.name, sTuner.get_flat_params(), kernel_names=list(sTuner.kernels))
             if mean is None or not math.isfinite(mean):
                 self._log(f"[WARN] No time measured for {sTuner.name} with its defaults: no baseline for it")
                 continue

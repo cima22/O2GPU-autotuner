@@ -267,3 +267,23 @@ def test_default_config_reports_problems():
 def test_link_cycle_stays_unresolved():
     values = bh.resolved_defines("#define GPUCA_A GPUCA_B\n#define GPUCA_B GPUCA_A\n")
     assert set(values.values()) <= {"GPUCA_A", "GPUCA_B"}
+
+
+# ---------------------------------------------------------------- kernels timed by each step
+
+def test_step_kernels_follow_the_links(generated, spaces):
+    kernels = {step: bh.step_kernels(generated[0], space) for step, space in spaces.items()}
+    assert {f"krnl_{k}": "GMMergerTrackFit" for k in TRACKFIT}.items() <= kernels["mergerTrackFit"].items()
+    clusterizer = kernels["clusterizer"]
+    assert all(clusterizer[f"krnl_GPUTPCCFStreamCompaction_{k}"] == "PAR_CF_SCAN_WORKGROUP_SIZE" for k in STREAM_COMPACTION)
+    assert clusterizer["krnl_GPUTPCCFNoiseSuppression_noiseSuppression"] == "CFNoiseSuppression"
+    assert clusterizer["krnl_GPUTPCCFNoiseSuppression_updatePeaks"] == "CFNoiseSuppression"
+    assert "krnl_GPUTPCExtrapolationTrackingCopyNumbers" not in kernels["tracklet"]
+    owners = [s for s, k in kernels.items() for name in k if name == "krnl_GPUTPCCFDecodeZSLink"]
+    assert owners == []   # follows GPUCA_WARP_SIZE, which no step tunes
+    every = [name for k in kernels.values() for name in k]
+    assert len(every) == len(set(every)), "a kernel is timed by two steps"
+
+
+def test_step_kernels_without_links():
+    assert bh.step_kernels("", {"TrackletSelector": {}, "PAR_X": {}}) == {"krnl_GPUTPCTrackletSelector": "TrackletSelector"}

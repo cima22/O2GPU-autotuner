@@ -394,3 +394,21 @@ def test_resolve_and_load_failure_explains_override(tmp_path):
 
 def test_resolve_and_load_disabled():
     assert environment.resolve_and_load("none", None) == (None, None)
+
+
+def test_line_buffered_output_when_redirected(tmp_path):
+    # Regression: `nohup o2gpu-tune ... > log &` showed nothing for minutes, the output sitting in Python's buffer.
+    import subprocess, sys
+    log = tmp_path / "log"
+    code = ("import time; from O2GPU_autotuner import environment; environment.line_buffered_output(); "
+            "print('started'); time.sleep(5)")
+    with open(log, "w") as f:
+        p = subprocess.Popen([sys.executable, "-c", code], stdout=f, stderr=subprocess.STDOUT, env={**os.environ, "PYTHONUNBUFFERED": ""})
+    try:
+        for _ in range(40):
+            if log.read_text():
+                break
+            __import__("time").sleep(0.1)
+        assert log.read_text() == "started\n"
+    finally:
+        p.kill()

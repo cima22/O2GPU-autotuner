@@ -73,9 +73,10 @@ def test_par_parameters(tmp_path):
         p = t.par_params
         assert 2 <= p["PAR_A"] <= 5 and p["PAR_B"] in (0, 1)
         assert p["PAR_C"] % 64 == 0 and 64 <= p["PAR_C"] <= 1024
-        assert t.get_kernel_names() == ["K"]
         assert set(t.get_flat_params()) == {"PAR_A", "PAR_B", "PAR_C", "K"}
         t.tell(1.0)
+    assert t.kernels == {"krnl_GPUTPCK": "K"}   # PAR_* entries have no kernel of their own
+    assert t.entry_of_kernel("krnl_GPUTPCK") == "K" and t.entry_of_kernel("krnl_GPUTPCOther") is None
 
 
 def test_cache_limit_caps_block_size(tmp_path):
@@ -179,13 +180,14 @@ def test_baseline_fraction_maps_back_to_its_blocks(tmp_path, blocks):
 
 
 def test_baseline_outside_the_search_space(tmp_path):
-    # O2's MI50 default 960, 8 asks for 8 blocks of 960 threads per CU, but only 2 fit (2560 threads):
-    # the sampler gets the closest value it can produce, analyze the exact default.
+    # O2's MI50 default 960, 8 asks for 8 blocks of 960 threads per CU (30 waves per EU), but only 2 fit (2560
+    # threads, 10 waves per EU). hipcc ignores such a request, so for the sampler it is 0 (no minimum); analyze
+    # gets the exact default.
     t = amd_tuner(tmp_path, {"K": RANGE, "V": {"block_size": {"type": "values", "values": [64, 128]}}, "PAR_U": UNROLL})
     t.set_baseline({"K": {"block_size": 960, "blocks_per_sm": 8}, "V": {"block_size": 256, "blocks_per_sm": 0}, "PAR_U": 3})
     t.record_baseline(1.0)
     trial = t.study.trials[0]
-    assert bpsm_from_fraction(trial.params["K_blocks_per_sm_fraction"], 2) == 2
+    assert bpsm_from_fraction(trial.params["K_blocks_per_sm_fraction"], 2) == 0
     assert (trial.user_attrs["K_block_size"], trial.user_attrs["K_blocks_per_sm"]) == (960, 8)
     assert trial.params["V_block_size"] == 128 and trial.user_attrs["V_block_size"] == 256
     assert trial.params["PAR_U"] == 2 and trial.user_attrs["PAR_U"] == 3
@@ -232,3 +234,16 @@ def test_unknown_types_raise(tmp_path):
     t = tuner(tmp_path, {"PAR_X": {"type": "nope"}})
     with pytest.raises(ValueError, match="Unknown type 'nope' for PAR_X"):
         sample(t)
+
+
+@pytest.mark.parametrize("vendor, blocks, expected", [
+    ("amd", 30, 24),      # 64 x 30 = 1920 threads fit in a CU (8 waves per EU): only over the 24-blocks cap
+    ("amd", 41, 0),       # 2624 threads > 2560: more waves per EU than the hardware has, ignored by hipcc
+    ("nvidia", 41, 24),   # not checked on NVIDIA: the closest value
+])
+def test_baseline_blocks_over_the_cap(tmp_path, vendor, blocks, expected):
+    t = tuner(tmp_path, {"K": RANGE}, vendor, 64)
+    t.backend.GPUlimits = dict(MI50)
+    t.set_baseline({"K": {"block_size": 64, "blocks_per_sm": blocks}})
+    t.record_baseline(1.0)
+    assert bpsm_from_fraction(t.study.trials[0].params["K_blocks_per_sm_fraction"], 24) == expected

@@ -166,6 +166,7 @@ def resolve_trials(trials, startup, estimate):
     return n_trials, startup
 
 def main():
+    environment.line_buffered_output()
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", default=OUTPUT_DIR_ENV, help="Directory to store tuning results and logs")
     parser.add_argument("--dataset", default=TUNER_DATASET, help="Dataset to use for benchmarking")
@@ -249,7 +250,11 @@ def main():
     n_trials, startup = resolve_trials(args.trials, args.startup, lambda: max(1, estimate_iterations(backend, time_budget_sec, parameter_file) - 1))
     print(f"[INFO] Running the default configuration (trial 0), then {n_trials} trials with {startup} startup trials.")
     
-    step_tuners = {s: StepTuner(s, spaces[s], backend, output_dir, startup) for s in steps}
+    step_tuners = {}
+    for s in steps:
+        kernels = base_header.step_kernels(header_text, spaces[s])
+        print(f"[INFO] Step {s} times {len(kernels)} kernels: {', '.join(k[len('krnl_'):] for k in kernels)}")
+        step_tuners[s] = StepTuner(s, spaces[s], backend, output_dir, startup, kernels=kernels)
     orchestrator = Orchestrator(output_dir, step_tuners, backend, parameter_file)
 
     print("\n========== baseline: default configuration ==========")

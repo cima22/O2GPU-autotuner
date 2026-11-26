@@ -1,20 +1,11 @@
-from fileinput import filename
-import os
-import subprocess
 import csv
-import numpy as np
-from collections import defaultdict
-import re
-import shutil
-import pandas as pd
 import glob
+import os
 import shutil
-import json
-from pathlib import Path
-import re
-import tempfile
+import subprocess
 from datetime import datetime
 
+from O2GPU_autotuner import base_header
 from O2GPU_autotuner.benchmark_backend import parsing
 
 def _describe_failure(error):
@@ -62,7 +53,6 @@ class BenchmarkBackend:
             self.profiler_options = ["--hip-activity",  "-o", "times_raw", "-d", f"{self.output_folder}"]
             self.gpu_lang = "HIP"
             self.warpSize = BenchmarkBackend._AMD_get_warp_size(self.env)
-            self.nSMs = BenchmarkBackend._AMD_get_number_of_compute_units(self.env)
             self.GPUlimits = BenchmarkBackend._AMD_get_sm_limits(self.env)
             self._get_df_from_raw = self._AMD_get_df_from_raw
             self.detectFailingKernels = self._AMD_detectFailingKernels
@@ -71,7 +61,6 @@ class BenchmarkBackend:
             self.profiler_options = ["profile", "-o", f"{os.path.join(self.output_folder, 'report.nsys-rep')}", "--force-overwrite", "true"]
             self.gpu_lang = "CUDA"
             self.warpSize = BenchmarkBackend._NVIDIA_get_warp_size()
-            self.nSMs = BenchmarkBackend._NVIDIA_get_number_of_streaming_multiprocessors(self.env)
             self.GPUlimits = BenchmarkBackend._NVIDIA_get_sm_limits(self.env)
             self._get_df_from_raw = self._NVIDIA_get_df_from_raw
             self.detectFailingKernels = self._NVIDIA_detectFailingKernels
@@ -148,14 +137,8 @@ class BenchmarkBackend:
 
     @staticmethod
     def _AMD_get_number_of_compute_units(env=None):
-        cmd = "rocminfo | grep -A15 'GPU' | grep 'Compute Unit' | head -n1 | awk '{print $3}'"
         cmd = "echo '#include <hip/hip_runtime.h>\n#include <stdio.h>\nint main(){hipDeviceProp_t p;hipGetDeviceProperties(&p,0);printf(\"%d\\n\",p.multiProcessorCount);return 0;}' > /tmp/sm.cpp && hipcc /tmp/sm.cpp -o /tmp/sm && /tmp/sm"
         return BenchmarkBackend._device_query(cmd, env, 'number of compute units', lambda out: int(out.strip()), 1)
-
-    @staticmethod
-    def _AMD_get_max_threads_per_cu(env=None):
-        cmd = "echo '#include <hip/hip_runtime.h>\n#include <stdio.h>\nint main(){hipDeviceProp_t p;hipGetDeviceProperties(&p,0);printf(\"%d\\n\",p.maxThreadsPerMultiProcessor);return 0;}' > /tmp/maxThreads.cpp && hipcc /tmp/maxThreads.cpp -o /tmp/maxThreads && /tmp/maxThreads"
-        return BenchmarkBackend._device_query(cmd, env, 'max threads per CU', lambda out: int(out.strip()), 2560)
 
     @staticmethod
     def _AMD_get_sm_limits(env=None):
@@ -191,11 +174,6 @@ class BenchmarkBackend:
         cmd = "echo '#include <cuda_runtime.h>\n#include <stdio.h>\nint main(){cudaDeviceProp p;cudaGetDeviceProperties(&p,0);printf(\"%d\\n\",p.multiProcessorCount);return 0;}' > /tmp/count_sm.cu && nvcc /tmp/count_sm.cu -o /tmp/count_sm && /tmp/count_sm"
         return BenchmarkBackend._device_query(cmd, env, 'number of SMs', lambda out: int(out.strip()), 1)
     
-    @staticmethod
-    def _NVIDIA_get_max_threads_per_sm(env=None):
-        cmd = "echo '#include <cuda_runtime.h>\n#include <stdio.h>\nint main(){cudaDeviceProp p;cudaGetDeviceProperties(&p,0);printf(\"%d\\n\",p.maxThreadsPerMultiProcessor);return 0;}' > /tmp/max_threads.cu && nvcc /tmp/max_threads.cu -o /tmp/max_threads && /tmp/max_threads"
-        return BenchmarkBackend._device_query(cmd, env, 'max threads per SM', lambda out: int(out.strip()), 2048)
-
     @staticmethod
     def _NVIDIA_get_sm_limits(env=None):
         cmd = ("echo '#include <cuda_runtime.h>\n#include <stdio.h>\nint main(){cudaDeviceProp p;cudaGetDeviceProperties(&p,0);"
@@ -258,21 +236,16 @@ class BenchmarkBackend:
         result = subprocess.run(command, capture_output=True, text=True, env=self.env, timeout=timeout)
         return result.stdout + result.stderr
 
-    def profile_benchmark(self, dataset=None, dump=None, RTC=True, run_log_file=None):
+    def profile_benchmark(self, dataset=None, dump=None, run_log_file=None):
         self.dataset = dataset or self.dataset
         self.param_dump = dump or self.param_dump
-        if RTC and self.backend == "nvidia":
-            rtc_dump = ["./ca", "--noEvents", "--sync", "-g", "--gpuType", self.gpu_lang, "--memSize", str(self.vRAM), "--RTCenable", "1", "--RTCcacheOutput", "1", "--RTCTECHrunTest", "2", "--RTCTECHloadLaunchBoundsFromFile", self.param_dump]
         command = [self.profiler] + self.profiler_options
         command += ["./ca", "-e", self.dataset, "--sync", "-g", "--gpuType", self.gpu_lang, "--memSize", str(self.vRAM), "--preloadEvents"]
         if self.num_events and self.num_events > 0:
             command += ["-n", str(self.num_events)]
         else:
             command += ["--runs", str(self.num_runs)]
-        if RTC:
-            command += ["--RTCenable", "1", "--RTCcacheOutput", "1", "--RTCTECHloadLaunchBoundsFromFile", self.param_dump]
-        #if RTC and self.backend == "nvidia":
-            #self._run_and_log(rtc_dump, self.benchmark_backend_log, run_log_file, timeout=120)
+        command += ["--RTCenable", "1", "--RTCcacheOutput", "1", "--RTCTECHloadLaunchBoundsFromFile", self.param_dump]
         timeout = 60 * self.num_events if self.num_events and self.num_events > 1 else 60 * self.num_runs # stall timeout check
         self._run_and_log(command, self.benchmark_backend_log, run_log_file, timeout=timeout, env=self.env)
         self._postprocess_profiler_output()
@@ -317,30 +290,6 @@ class BenchmarkBackend:
         else:
             subprocess.run(root_command, shell=True, check=True, env=self.env)
 
-    def get_launch_bounds_from_param(self, kernel_name, filename):
-        tmp_file = f"/tmp/{os.path.basename(filename)}"
-
-        if not os.path.exists(tmp_file):
-            raise FileNotFoundError(f"Temporary parameter file not found: {tmp_file}")
-
-        define_name = f"GPUCA_LB_GPUTPC{kernel_name}"
-
-        pattern = re.compile(rf"^\s*#define\s+{define_name}\s+(.*)")
-
-        with open(tmp_file, "r") as f:
-            for line in f:
-                match = pattern.match(line)
-                if match:
-                    values = [v.strip() for v in match.group(1).split(",") if v.strip()]
-                
-                    block_size = int(values[0]) if len(values) >= 1 else None
-                    blocks_per_sm = int(values[1]) if len(values) >= 2 else None
-
-                    return block_size, blocks_per_sm
-
-        # Not found
-        return None, None
-
     @staticmethod
     def _write_stats_to_csv(output_file, fieldnames, rows):
         file_exists = os.path.exists(output_file)
@@ -360,58 +309,21 @@ class BenchmarkBackend:
         self.views = parsing.split_events(self._get_df_from_raw())
         return self.views
 
-    def compute_kernel_mean_time(self, kernel_name, block_size, grid_size, dataset=None, write_to_csv=True):
+    def compute_step_mean_time(self, step_name, kernels_config, dataset=None, write_to_csv=True, kernel_names=None):
+        """Mean and std over the events of the last profiled run of the step's span (see parsing.step_durations_ms).
+        kernel_names: the step's kernels as named in the trace (StepTuner.kernels); default: the kernel of each
+        tune-space entry in `kernels_config`."""
         dataset = dataset or self.dataset
-        kernel_stats = self._get_df_from_raw()
-        filtered = kernel_stats[kernel_stats["Kernel_Name"].str.contains(kernel_name)]
-        if filtered.empty:
-            return float('inf'), 0.0
-        data = filtered["DurationMs"].to_numpy()
-        mean = np.mean(data)
-        std_dev = np.std(data)
-        if write_to_csv:
-            output_file = os.path.join(self.output_folder, f'{kernel_name}_stats.csv')
-            row = [[block_size, grid_size, self.dataset, mean, std_dev]]
-            BenchmarkBackend._write_stats_to_csv(output_file, ["block_size", "grid_size", "dataset", "mean", "std_dev"], row)
-        return (mean, std_dev)
-
-    def compute_step_mean_time(self, step_name, kernels_config, dataset=None, write_to_csv=True):
-        dataset = dataset or self.dataset
+        if kernel_names is None:
+            kernel_names = [base_header.kernel_for(k) for k in kernels_config if not k.startswith("PAR_")]
         self._get_views()
-        mean, std_dev = parsing.mean_std(parsing.step_durations_ms(self.views, kernels_config.keys()))
+        mean, std_dev = parsing.mean_std(parsing.step_durations_ms(self.views, kernel_names))
         if write_to_csv:
             output_file = os.path.join(self.output_folder, f'{step_name}_step_stats.csv')
             row = [[kernels_config, dataset, mean, std_dev]]
             BenchmarkBackend._write_stats_to_csv(output_file, ["kernels_config", "dataset", "mean", "std_dev"], row)
         return (mean, std_dev)
     
-    def get_kernel_mean_time(self, kernel_name, block_size, grid_size, dataset=None, filename="defaultParams.h"):
-        dataset = dataset or self.dataset
-        kernels_config = {kernel_name: {"block_size": block_size, "grid_size": grid_size}}
-        self.update_param_file(kernels_config, filename, log_file=self.benchmark_backend_log)
-        try:
-            self.profile_benchmark(dataset)
-        except (TimeoutError, RuntimeError) as e:
-            print(f"Error during benchmark: {e}")
-            return (float('inf'), 0.0)
-        return self.compute_kernel_mean_time(kernel_name, block_size, grid_size, dataset)
-
-    def get_step_mean_time(self, step_name, kernels_config, dataset=None, filename="defaultParams.h"):
-        self.update_param_file(kernels_config, filename, log_file=self.benchmark_backend_log)
-        dataset = dataset or self.dataset
-        try:
-            self.profile_benchmark(dataset)
-        except (TimeoutError, RuntimeError) as e:
-            print(f"Error during step benchmark: {e}")
-            return (float('inf'), 0.0)
-        return self.compute_step_mean_time(step_name, kernels_config, dataset)
-
-    def get_sync_mean_time(self, dump=None, dataset=None):
-        wall_times_ms = self.get_sync_wall_times(dump=dump, dataset=dataset)
-        if wall_times_ms.size == 0:
-            return float('inf'), 0.0
-        return float(np.mean(wall_times_ms)), float(np.std(wall_times_ms))
-
     def get_sync_wall_times(self, dump=None, dataset=None):
         """Run `ca` once without profiler and return the per-event wall times (ms) it prints."""
         dataset = dataset or self.dataset
@@ -440,17 +352,3 @@ class BenchmarkBackend:
         with open(self.benchmark_backend_log, 'a') as f:
             f.write(output)
         return parsing.parse_wall_times_ms(output)
-
-    def get_step_mean_time_no_RTC(self, step_name, kernels_config, arch, dataset=None, filename="src/GPU/GPUTracking/Definitions/Parameters/GPUParameters.csv"):
-        try:
-            self.update_csv_param_file(kernels_config, filename, arch, compile=True)
-        except subprocess.CalledProcessError:
-            print("[WARNING] Compilation failed")
-            return (float('inf'), 0.0)
-        dataset = dataset or self.dataset
-        try:
-            self.profile_benchmark(dataset, RTC=False)
-        except (TimeoutError, RuntimeError) as e:
-            print(f"Error during step benchmark: {e}")
-            return (float('inf'), 0.0)
-        return self.compute_step_mean_time(step_name, kernels_config, dataset)

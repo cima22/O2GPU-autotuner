@@ -3,6 +3,8 @@ import optuna
 from optuna.distributions import CategoricalDistribution, FloatDistribution, IntDistribution
 import math
 
+from O2GPU_autotuner import base_header
+
 BASELINE_ATTR = "baseline"   # user attribute of the trial holding the default configuration (see record_baseline)
 
 
@@ -21,11 +23,15 @@ def closest_value(distribution, value):
 
 
 class StepTuner:
-    def __init__(self, name: str, tune_config: dict, backend, output_dir: str, startup: int, storage="sqlite"):
+    def __init__(self, name: str, tune_config: dict, backend, output_dir: str, startup: int, storage="sqlite", kernels=None):
         """storage: "sqlite" (default) persists the study to <output_dir>/<name>.db;
-        None keeps it in memory; any other value is passed to Optuna as a storage URL."""
+        None keeps it in memory; any other value is passed to Optuna as a storage URL.
+        kernels: {kernel name in the trace: tune-space entry} of the kernels this step sets the launch bounds of
+        (base_header.step_kernels); default: the kernel of each entry."""
         self.name = name
         self.config = tune_config
+        self.kernels = kernels if kernels is not None else \
+            {base_header.kernel_for(n): n for n in tune_config if not n.startswith("PAR_")}
         self.backend = backend
         if storage == "sqlite":
             storage = f"sqlite:///{output_dir}/{name}.db"
@@ -69,8 +75,10 @@ class StepTuner:
         merged.update(self.params)
         return merged
 
-    def get_kernel_names(self) -> list:
-        return list(self.params.keys())
+    def entry_of_kernel(self, kernel):
+        """The tune-space entry setting the launch bounds of `kernel` (trace name, e.g. krnl_GPUTPCGMMergerTrackFit_def),
+        or None if this step does not set them."""
+        return self.kernels.get(kernel)
 
     @property
     def best_trial(self):
@@ -177,6 +185,7 @@ class StepTuner:
         Its params are the closest values the sampler can produce: a default can be outside the search space, e.g.
         AMD defaults asking for more min blocks per CU than fit (960, 8 on the MI50: at most 2 blocks of 960
         threads). The user attributes hold the exact defaults, which o2gpu-analyze writes if this trial is the best."""
+        lim = self.backend.GPUlimits
         params, distributions, attrs = {}, {}, {BASELINE_ATTR: True}
         for name, spec in self.config.items():
             if name.startswith("PAR_"):
@@ -192,8 +201,14 @@ class StepTuner:
                 sampled_block_size = closest_value(distribution, block_size)
                 params[f"{name}_block_size"], distributions[f"{name}_block_size"] = sampled_block_size, distribution
             max_bpsm = self._max_bpsm(sampled_block_size)
-            if max_bpsm >= 1:   # the fraction giving min(blocks_per_sm, max_bpsm) in _sample_kernel_bpsm
-                params[f"{name}_blocks_per_sm_fraction"] = (min(blocks_per_sm, max_bpsm) + 0.5) / (max_bpsm + 1)
+            if max_bpsm >= 1:   # the fraction giving `sampled` blocks per SM in _sample_kernel_bpsm
+                if self.backend.backend == "amd" and block_size * blocks_per_sm > lim["max_threads_per_sm"]:
+                    # More waves per EU than the hardware has: hipcc ignores the request (with a -Wpass-failed
+                    # warning), so the code is the same as with no minimum (checked on the MI50: 960, 8 = 960).
+                    sampled = 0
+                else:
+                    sampled = min(blocks_per_sm, max_bpsm)
+                params[f"{name}_blocks_per_sm_fraction"] = (sampled + 0.5) / (max_bpsm + 1)
                 distributions[f"{name}_blocks_per_sm_fraction"] = FloatDistribution(0.0, 1.0)
             attrs.update({f"{name}_block_size": block_size, f"{name}_blocks_per_sm": blocks_per_sm,
                           f"{name}_max_bpsm": self._max_bpsm(block_size)})

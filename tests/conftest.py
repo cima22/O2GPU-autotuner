@@ -67,7 +67,8 @@ class FakeBackend:
         if self.bench_fail:
             raise RuntimeError("Benchmark crashed with return code 139")
 
-    def compute_step_mean_time(self, step_name, kernels_config, dataset=None, write_to_csv=True):
+    def compute_step_mean_time(self, step_name, kernels_config, dataset=None, write_to_csv=True, kernel_names=None):
+        self.calls.append(("compute_step_mean_time", step_name, list(kernel_names) if kernel_names is not None else None))
         return self.step_value, 0.0
 
     def get_sync_wall_times(self, dump=None, dataset=None):

@@ -64,7 +64,9 @@ By default the tuning starts from the defaults of your `ca` build on your GPU, s
 2. The printed values are already resolved, so the links between parameters are restored from `GPU/GPUTracking/Definitions/Parameters/GPUParameters.csv` of the O2 checkout (found like the environment: `TUNER_O2_DIR` or the CMake cache), e.g. the StreamCompaction kernels follow `GPUCA_PAR_CF_SCAN_WORKGROUP_SIZE`. Kernels the tuner tunes together are linked as listed in `O2GPU_autotuner/tune_spaces/_kernel_groups.yaml` (currently the three `GMMergerTrackFit` variants). A kernel is linked only if its default equals the target's, so the header still reproduces `ca`'s defaults exactly.
 3. The result is `<output>/baseParams.h`, recorded in `run_config.yaml`.
 
-Before the first trial, the tuner benchmarks the base header as it is and adds it to every study as trial 0. A step's best trial is therefore never worse than its default. If no trial beats the default, `o2gpu-analyze` says so and keeps that step's defaults. Some defaults are outside the search space: on the MI50, `NeighboursFinder 960, 8` asks for 8 blocks of 960 threads per CU, but at most 2 fit. For the sampler, trial 0 holds the closest values it can produce; its user attributes hold the exact defaults, which `o2gpu-analyze` writes. If the defaults fail to compile or run, the tuning goes on without trial 0. With a time budget, trial 0 counts as one of the iterations; `--trials N` runs N trials after it.
+Each step is timed on the kernels whose launch bounds it sets, matched by exact name: the kernel of each tune-space entry, and every kernel whose `#define` links to an entry in the base header, e.g. the three `GMMergerTrackFit` variants, or the StreamCompaction kernels for `PAR_CF_SCAN_WORKGROUP_SIZE`. `o2gpu-tune` prints the list of each step when it starts. The same list attributes an RTC failure to its step.
+
+Before the first trial, the tuner benchmarks the base header as it is and adds it to every study as trial 0. A step's best trial is therefore never worse than its default. If no trial beats the default, `o2gpu-analyze` says so and keeps that step's defaults. Some defaults are outside the search space: on the MI50, `NeighboursFinder 960, 8` asks for 8 blocks of 960 threads per CU, but at most 2 fit. On AMD, such a request means more waves per EU than the hardware has, and `hipcc` ignores it (`failed to meet occupancy target`): `960, 8` compiles exactly like `960`. For the sampler, trial 0 therefore holds 0 blocks per CU (no minimum) for those kernels, and otherwise the closest values it can produce; its user attributes hold the exact defaults, which `o2gpu-analyze` writes. If the defaults fail to compile or run, the tuning goes on without trial 0. With a time budget, trial 0 counts as one of the iterations; `--trials N` runs N trials after it.
 
 Before tuning, every entry of the tune spaces is checked against the base header (also a header given with `--parameter-file`). An entry without a `#define` would be silently ignored, so the tuner stops and suggests the current names, e.g. when O2 renames or splits a kernel.
 
@@ -134,18 +136,15 @@ python3 -m pytest -v                       # one line per test
 python3 -m pytest tests/test_analyze.py    # a single file
 python3 -m pytest -k orchestrator          # tests whose name matches
 python3 -m pytest -x --lf                  # rerun only the last failures, stop at the first
-python3 -m pytest -rx                      # also show the reason of the expected failures
 ```
-A successful run ends with `N passed, 2 deselected, 2 xfailed`:
-- **xfailed** tests document known issues (substring kernel matching, `PAR_LB_*` step keys). They are strict: once an issue is fixed, its test reports `XPASS` and fails, so the marker can be removed.
-- **deselected** are the GPU tests below.
+A successful run ends with `N passed, 8 deselected`; the **deselected** tests are the GPU tests below.
 
 | Test file | Covers |
 |---|---|
 | `test_tune_cli.py` | time-budget parsing, number of trials and startup trials |
 | `test_param_header.py` | rewriting launch bounds and `PAR_` macros in the parameter headers |
 | `test_trace_parsing.py` | nsys / rocprof trace parsing (every trace in `tests/fixtures` is checked) |
-| `test_step_timing.py` | splitting traces into events, step durations |
+| `test_step_timing.py` | splitting traces into events, step durations, exact kernel matching (also of kernels set through links) |
 | `test_logs.py` | detection of kernels failing RTC, wall-time parsing |
 | `test_step_tuner.py` | sampling of block sizes / blocks per SM, block-size cap, pruning, resuming studies, the default configuration as trial 0 |
 | `test_orchestrator.py` | every failure path of a tuning iteration and of the trial-0 baseline |
