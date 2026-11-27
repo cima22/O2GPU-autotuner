@@ -1,4 +1,18 @@
-GMMergerTrackFit:
+GMMergerTrackFit_def:
+  block_size:
+    type: range
+    min: 1
+    max_value: max_block_size
+    step: 1
+
+GMMergerTrackFit_rebuild:
+  block_size:
+    type: range
+    min: 1
+    max_value: max_block_size
+    step: 1
+
+GMMergerTrackFit_retry:
   block_size:
     type: range
     min: 1

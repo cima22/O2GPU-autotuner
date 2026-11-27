@@ -57,14 +57,15 @@ class BenchmarkBackend:
         ca and root run with it as current directory; this process never changes its own.
         gpu: device index passed to ca (--gpuDevice) and used by the device query; None: ca's automatic choice.
         A run writes only to output_folder, its scratch files to <output_folder>/work/ (rewritten header, parameter
-        dump, RTC cache), so several runs can share a build and a node."""
+        dump, RTC cache) and its logs to <output_folder>/logs/, so several runs can share a build and a node."""
         self.env = env
         self.output_folder = os.path.realpath(output_folder)
         self.ca_dir = os.path.realpath(ca_dir) if ca_dir else config.workdir()
         self.gpu = gpu
         self.scratch = os.path.join(self.output_folder, "work")
         os.makedirs(self.scratch, exist_ok=True)
-        self.benchmark_backend_log = os.path.join(self.output_folder, 'benchmark_backend.log')
+        self.log_dir = config.log_dir(self.output_folder)
+        self.benchmark_backend_log = os.path.join(self.log_dir, 'benchmark_backend.log')
         self.param_dump = os.path.join(self.scratch, "parameters.out")
         self.rtc_cache_dir = os.path.join(self.scratch, "rtccache")
         shutil.rmtree(self.rtc_cache_dir, ignore_errors=True)   # start from a clean cache, as before
@@ -247,9 +248,9 @@ class BenchmarkBackend:
         """Run-time compile the kernels with the launch bounds in `dump` (default: this run's parameter dump).
         Raises RuntimeError / TimeoutError if compilation fails.
         `log_file` (default rtc.log) holds only this attempt's output, so the failing kernels can be read from it;
-        every attempt is also appended to rtc_history.log in the output folder."""
-        rtc_log = log_file or os.path.join(self.output_folder, "rtc.log")
-        history = os.path.join(self.output_folder, "rtc_history.log")
+        every attempt is also appended to rtc_history.log; both are in the log folder."""
+        rtc_log = log_file or os.path.join(self.log_dir, "rtc.log")
+        history = os.path.join(self.log_dir, "rtc_history.log")
         command = self._ca("--noEvents", "--RTCenable", "1", "--RTCTECHrunTest", "2",
                            "--RTCTECHloadLaunchBoundsFromFile", dump or self.param_dump)
         if rtc_cache:
@@ -342,7 +343,7 @@ class BenchmarkBackend:
         return self.views
 
     def compute_step_mean_time(self, step_name, kernels_config, dataset=None, write_to_csv=True, kernel_names=None):
-        """Mean and std over the events of the last profiled run of the step's span (see parsing.step_durations_ms).
+        """Mean and std over the events of the last profiled run of the step's busy time (see parsing.step_durations_ms).
         kernel_names: the step's kernels as named in the trace (StepTuner.kernels); default: the kernel of each
         tune-space entry in `kernels_config`."""
         dataset = dataset or self.dataset

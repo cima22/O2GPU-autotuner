@@ -12,7 +12,7 @@ from optuna.study import get_all_study_summaries
 from scipy import stats as sps
 
 from O2GPU_autotuner.benchmark_backend.benchmarkBackend import BenchmarkBackend
-from O2GPU_autotuner import config, environment
+from O2GPU_autotuner import config, environment, o2_checks
 from O2GPU_autotuner.step_tuner import BASELINE_ATTR
 
 DEFAULT = "default"
@@ -285,6 +285,7 @@ def main(argv=None, backend_factory=BenchmarkBackend):
     except (FileNotFoundError, RuntimeError, ValueError) as e:
         print(f"[ERROR] {e}")
         return 1
+    o2_checks.warn_about_bugs(ca_dir, environment.find_o2_dir(ca_dir), run_config.get("backend"))
     print("\n========== EXTRACTING BEST CONFIGS ==========\n")
     try:
         merged_config, merged_user_attrs = extract_best_configs(workdir)

@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from O2GPU_autotuner.benchmark_backend.parsing import (
-    LAST_KERNEL, mean_std, parse_amd_trace, parse_nvidia_trace, split_events, step_durations_ms,
+    LAST_KERNEL, busy_ns, mean_std, parse_amd_trace, parse_nvidia_trace, split_events, step_durations_ms,
 )
 from O2GPU_autotuner.base_header import step_kernels
 from conftest import FIXTURES, event_rows, make_trace
@@ -58,21 +58,29 @@ def test_split_trailing_kernels_form_last_event():
 
 # ---------------------------------------------------------------- step_durations_ms
 
-def test_step_span_per_event():
+def test_step_busy_time_per_event():
     events = split_events(two_events())
     d = step_durations_ms(events, krnl("TrackletConstructor", "TrackletSelector"))
-    np.testing.assert_allclose(d, [3.0, 5.0])   # event 1: 1..4 ms, event 2: 1..6 ms
+    np.testing.assert_allclose(d, [2.5, 5.0])   # event 1: 1..3 + 3.5..4 ms, event 2: 1..6 ms
 
 
-def test_step_span_includes_gaps_and_foreign_kernels_inside_window():
-    # The step is measured as a window: anything running between its first and last kernel counts.
+def test_step_time_excludes_gaps_and_foreign_kernels():
+    # Regression: the step was measured as a window from its first to its last kernel, so kernels of other steps
+    # running in between (HitWeights between TrackFit_def and TrackFit_rebuild) counted, and the step's time depended
+    # on their launch bounds when they are tuned in the same iteration.
     trace = make_trace(event_rows(0, [("TrackletConstructor", 0, 1), ("GMMergerCollect", 1, 9), ("TrackletSelector", 9, 10)]))
-    np.testing.assert_allclose(step_durations_ms(split_events(trace), krnl("TrackletConstructor", "TrackletSelector")), [10.0])
+    np.testing.assert_allclose(step_durations_ms(split_events(trace), krnl("TrackletConstructor", "TrackletSelector")), [2.0])
 
 
-def test_step_span_with_concurrent_kernels():
+def test_step_time_counts_concurrent_kernels_once():
     trace = make_trace(event_rows(0, [("TrackletConstructor", 0, 4), ("TrackletSelector", 1, 2), ("TrackletSelector", 3, 6)]))
     np.testing.assert_allclose(step_durations_ms(split_events(trace), krnl("TrackletConstructor", "TrackletSelector")), [6.0])
+
+
+@pytest.mark.parametrize("intervals, busy", [([], 0), ([(0, 2)], 2), ([(0, 2), (1, 3)], 3), ([(0, 2), (2, 3)], 3),
+                                             ([(5, 6), (0, 10)], 10), ([(0, 1), (3, 4), (0, 1)], 2)])
+def test_busy_ns(intervals, busy):
+    assert busy_ns(intervals) == busy
 
 
 def test_events_without_step_kernels_are_skipped():
@@ -98,7 +106,8 @@ def test_mean_std():
 # ---------------------------------------------------------------- real AMD trace
 
 def _independent_tracklet_spans():
-    """Recompute the tracklet step spans from the raw CSV with plain Python, as a cross-check."""
+    """Recompute the tracklet step busy times from the raw CSV with plain Python, as a cross-check: the time covered
+    by at least one tracklet kernel, from a sweep over the start and end points."""
     with open(FIXTURES / "amd" / "times_raw_3events.csv", newline="") as f:
         rows = sorted((r for r in csv.DictReader(f) if r["Operation"] == "KernelExecution"),
                       key=lambda r: int(r["Start_Timestamp"]))
@@ -107,7 +116,12 @@ def _independent_tracklet_spans():
         if r["Kernel_Name"] in krnl(*TRACKLET):
             cur.append((int(r["Start_Timestamp"]), int(r["Stop_Timestamp"])))
         if r["Kernel_Name"] == LAST_KERNEL:
-            spans.append((max(e for _, e in cur) - min(s for s, _ in cur)) / 1e6)
+            points = sorted([(s, 1) for s, _ in cur] + [(e, -1) for _, e in cur])
+            running, busy = 0, 0
+            for (t, delta), (t_next, _) in zip(points, points[1:]):
+                running += delta
+                busy += t_next - t if running > 0 else 0
+            spans.append(busy / 1e6)
             cur = []
     return spans
 
@@ -129,7 +143,7 @@ def test_real_amd_each_tune_space_kernel_is_found():
 
 def test_synthetic_nvidia_tracklet_step():
     events = split_events(parse_nvidia_trace(FIXTURES / "nvidia" / "times_raw_synthetic.jsonl"))
-    np.testing.assert_allclose(step_durations_ms(events, krnl("TrackletConstructor", "TrackletSelector")), [3.0, 3.6])
+    np.testing.assert_allclose(step_durations_ms(events, krnl("TrackletConstructor", "TrackletSelector")), [2.5, 3.6])   # busy time: event 1 has a 0.5 ms gap
 
 
 # ---------------------------------------------------------------- exact kernel matching

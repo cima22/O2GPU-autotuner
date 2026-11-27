@@ -100,3 +100,4 @@ def test_full_step_config_touches_only_its_lines(header):
         "#define GPUCA_LB_GPUTPCTrackletSelector 256",
         "#define GPUCA_PAR_NEIGHBOURS_FINDER_UNROLL_SHARED 0",
     }
+

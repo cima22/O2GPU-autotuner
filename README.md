@@ -25,7 +25,7 @@ The tuner assumes that the repository has been cloned into the parent directory 
 - `TUNER_ENV_SETUP` to set the shell command that loads the environment of `ca`, or `none` (see below).
 - `TUNER_O2_DIR` to set the O2 checkout whose `prepare.sh` loads the environment of `ca` (see below).
 - `TUNER_GPU` to set the GPU device index used by `ca` (`--gpuDevice`) and by the device queries (default: `ca`'s automatic choice).
-- `TUNE_SPACE_DIR` to set the directory of the tune spaces (default: `O2GPU_autotuner/tune_spaces`).
+- `TUNE_SPACE_DIR` to set the steps to tune: `auto` (the default) finds them from a profiling run of `ca`, `bundled` uses the hand-written ones of `O2GPU_autotuner/tune_spaces`, anything else is a directory of tune spaces (see [Tune spaces](#tune-spaces)).
 - `OUTPUT_DIR` to set the output directory (default: `./tuning_results`).
 
 Each setting is resolved when a command starts: command-line option, else environment variable, else default (`O2GPU_autotuner/config.py`).
@@ -62,10 +62,21 @@ To run `ca` by hand without polluting your shell, use a subshell:
 - `--env-setup` to set the command that loads the environment of `ca` (default: `$TUNER_ENV_SETUP`).
 - `--workdir` to set the directory of the standalone build (default: `$TUNER_WORKDIR`).
 - `--gpu` to set the GPU device index (default: `$TUNER_GPU`).
-- `--tune-spaces` to set the directory of the tune spaces (default: `$TUNE_SPACE_DIR`).
+- `--tune-spaces` to set the steps to tune: `auto`, `bundled` or a directory (default: `$TUNE_SPACE_DIR`, else `auto`).
+- `--step-threshold` with automatic steps, to drop the steps below this fraction of the GPU busy time (default 0.01).
 
 #### Files of a run
-A run writes only to its output directory. Its scratch files are in `<output>/work/`: the header of the current trial, the binary parameter dump `ca` loads (`parameters.out`) and the RTC cache (`rtccache/`, emptied when a run starts). The device queries compile their small programs in a private temporary directory.
+A run writes only to its output directory. Its logs are in `<output>/logs/`:
+- `tune.log`: the tuner's own log (iterations, RTC failures, timing summaries);
+- `rtc.log`: the output of the latest RTC compile, from which failing kernels are read; `rtc_history.log`: every compile;
+- `benchmark_backend.log`: the output of every `ca` run; `last_run.log`: the latest one;
+- `ca_launch_bounds.log`: the defaults printed by `ca` for the base header.
+
+Its scratch files are in `<output>/work/`: the header of the current trial, the binary parameter dump `ca` loads (`parameters.out`) and the RTC cache (`rtccache/`, emptied when a run starts). The device queries compile their small programs in a private temporary directory.
+
+#### O2 bugs of the build
+`o2gpu-tune` and `o2gpu-analyze` check the code of the `ca` build for known O2 bugs that make some launch bounds give wrong results, and print an alarm if they find one. They read the RTC source embedded in `libGPUTrackingHIP.so` / `libGPUTrackingCUDA.so` of the build (what `ca` really runs), else the O2 checkout. Known bugs (`o2_checks.py`):
+- MergerResolve shared memory: in older O2, `GPUResolveSharedMemory` (used by `GMMergerResolve_step4`) is sized by the thread count of `GMMergerResolve_step3`. A trial with more threads in step4 than in step3 writes past it and finds a different number of tracks, in a time that looks much faster. Update O2 and rebuild `ca` before tuning.
 
 #### Several runs at once
 Runs can share a build and a node; give each its own output directory and GPU, e.g. on a node with 8 GPUs:
@@ -79,11 +90,13 @@ done
 ### Base parameters
 By default the tuning starts from the defaults of your `ca` build on your GPU, so it always matches your O2 checkout and `o2gpu-analyze` compares against what `ca` really uses:
 
-1. `ca --RTCTECHprintLaunchBounds 2` prints its launch bounds and `GPUCA_PAR_*` values and exits, without compiling. The output is kept in `<output>/ca_launch_bounds.log`.
-2. The printed values are already resolved, so the links between parameters are restored from `GPU/GPUTracking/Definitions/Parameters/GPUParameters.csv` of the O2 checkout (found like the environment: `TUNER_O2_DIR` or the CMake cache), e.g. the StreamCompaction kernels follow `GPUCA_PAR_CF_SCAN_WORKGROUP_SIZE`. Kernels the tuner tunes together are linked as listed in `O2GPU_autotuner/tune_spaces/_kernel_groups.yaml` (currently the three `GMMergerTrackFit` variants). A kernel is linked only if its default equals the target's, so the header still reproduces `ca`'s defaults exactly.
+1. `ca --RTCTECHprintLaunchBounds 2` prints its launch bounds and `GPUCA_PAR_*` values and exits, without compiling. The output is kept in `<output>/logs/ca_launch_bounds.log`.
+2. The printed values are already resolved, so the links between parameters are restored from `GPU/GPUTracking/Definitions/Parameters/GPUParameters.csv` of the O2 checkout (found like the environment: `TUNER_O2_DIR` or the CMake cache), e.g. the StreamCompaction kernels follow `GPUCA_PAR_CF_SCAN_WORKGROUP_SIZE`. Kernels the tuner should tune together can be linked in `O2GPU_autotuner/tune_spaces/_kernel_groups.yaml` (currently none: the three `GMMergerTrackFit` variants `_def`, `_rebuild` and `_retry` have their own launch bounds in O2 and are tuned independently). A kernel is linked only if its default equals the target's, so the header still reproduces `ca`'s defaults exactly.
 3. The result is `<output>/baseParams.h`, recorded in `run_config.yaml`.
 
-Each step is timed on the kernels whose launch bounds it sets, matched by exact name: the kernel of each tune-space entry, and every kernel whose `#define` links to an entry in the base header, e.g. the three `GMMergerTrackFit` variants, or the StreamCompaction kernels for `PAR_CF_SCAN_WORKGROUP_SIZE`. `o2gpu-tune` prints the list of each step when it starts. The same list attributes an RTC failure to its step.
+Each step is timed on the kernels whose launch bounds it sets, matched by exact name: the kernel of each tune-space entry, and every kernel whose `#define` links to an entry in the base header, e.g. the StreamCompaction kernels for `PAR_CF_SCAN_WORKGROUP_SIZE`, or both NoiseSuppression kernels for `CFNoiseSuppression`. `o2gpu-tune` prints the list of each step when it starts. The same list attributes an RTC failure to its step. A step's time in an event is the busy time of these kernels: the time at least one of them runs (the length of the union of their intervals). Kernels running at the same time count once, and kernels of other steps running between them don't count, so a step's time depends only on its own parameters, even though all steps change in every iteration.
+
+A study continued in an existing `--output` must have been made with the same tune space: each study records its tune space, and `o2gpu-tune` stops if a step's space has changed (e.g. a step regenerated by `o2gpu-steps` with other kernels). Studies from before this check are continued unchecked.
 
 Before the first trial, the tuner benchmarks the base header as it is and adds it to every study as trial 0. A step's best trial is therefore never worse than its default. If no trial beats the default, `o2gpu-analyze` says so and keeps that step's defaults. Some defaults are outside the search space: on the MI50, `NeighboursFinder 960, 8` asks for 8 blocks of 960 threads per CU, but at most 2 fit. On AMD, such a request means more waves per EU than the hardware has, and `hipcc` ignores it (`failed to meet occupancy target`): `960, 8` compiles exactly like `960`. For the sampler, trial 0 therefore holds 0 blocks per CU (no minimum) for those kernels, and otherwise the closest values it can produce; its user attributes hold the exact defaults, which `o2gpu-analyze` writes. If the defaults fail to compile or run, the tuning goes on without trial 0. With a time budget, trial 0 counts as one of the iterations; `--trials N` runs N trials after it.
 
@@ -117,7 +130,7 @@ Verdict: IMPROVEMENT
 ====================================
 ```
 ### Tune spaces
-The tuners optimises multiple ensemble of kernels (steps) at the same time. For a correct optimisation, these steps must be independent, i.e. they must not run at the same time on the GPU. The kernels within the same step can run concurrently. To specify a step, it is necesassary to create a directory containing one `yaml` file for each step. The default steps are present in `O2GPU_autotuner/tune_spaces`. To use another tune space directory, pass `--tune-spaces` or export `TUNE_SPACE_DIR`. \
+The tuners optimises multiple ensemble of kernels (steps) at the same time. For a correct optimisation, these steps must be independent, i.e. they must not run at the same time on the GPU. The kernels within the same step can run concurrently. By default `o2gpu-tune` finds the steps itself (see [Finding the steps automatically](#finding-the-steps-automatically)). To give them instead, create a directory containing one `yaml` file for each step and pass it with `--tune-spaces` (or export `TUNE_SPACE_DIR`). The hand-written steps of `O2GPU_autotuner/tune_spaces` are used with `--tune-spaces bundled`. \
 The `block_size` parameter can be of two types:
 - `type: values`: it expects also the field `values` that specifies the admissible values. Only multiples of warp size will be accepted. \
   Example where `CompressionKernels_step0attached` will be tested with these values for `block size` (on AMD GPUs, only multiples of 64 will be evaluated):
@@ -140,6 +153,20 @@ The `block_size` parameter can be of two types:
       max_value: 256
       step: 1
   ```
+
+### Finding the steps automatically
+By default (`--tune-spaces auto`) `o2gpu-tune` derives the steps from a kernel trace of `ca`, so they follow O2 when kernels are added, split or rescheduled. Before the first trial it profiles `ca` once with the defaults of the base header, writes the steps to `<output>/tune_spaces` (with that trace, `defaults_times_raw.csv`) and uses the time of that run to estimate the number of trials. A continued run reuses `<output>/tune_spaces`, so it tunes the same steps; delete it to find them again. An output already tuned with other tune spaces is refused. `o2gpu-steps` does the same on its own, to look at the steps before tuning or to try other settings:
+```bash
+o2gpu-steps --dataset tpc_data_dump --output steps_run    # profiles ca once with its defaults, like o2gpu-tune
+o2gpu-tune --tune-spaces steps_run/tune_spaces --dataset tpc_data_dump --output tuning_result_dir
+```
+1. **Units.** Each kernel in the trace is mapped to the macro of the base header that sets its launch bounds, through the links (the StreamCompaction kernels to `PAR_CF_SCAN_WORKGROUP_SIZE`, both NoiseSuppression kernels to `CFNoiseSuppression`). That macro is the unit the tuner can change. Kernels ending at another macro (`GPUCA_WARP_SIZE`, `GPUCA_LB_COMPRESSION_GATHER`) or without one (rocprim, runtime copies and memsets) are listed but not tuned.
+2. **Steps.** Two units are in the same step when their kernels run at the same time: two launches overlap for more than `--min-overlap` (default 1 %) of the shorter one and for more than `--min-shared-us` (default 1 µs), in any event. The absolute minimum keeps apart kernels that run one after the other, whose timestamps can overlap by a fraction of a microsecond. Such kernels share the GPU, so the time of one depends on the launch bounds of the other. The steps are the connected components of these overlaps. Units that never run at the same time get separate steps: all steps are tuned in the same iterations, so this costs no extra compilation or `ca` run. A step that would split without the overlaps seen in fewer than half of the events is reported, with those overlaps. Steps are named from the busiest down, so a small step never takes the name of a bigger one.
+3. **Threshold.** A step whose busy time is below `--threshold` (default 0.01) of the busy time of all kernels of an event is dropped: its units keep their defaults.
+4. **Names.** A step containing an anchor of `tune_spaces/_step_names.yaml` gets its name (`clusterizer` for `CFClusterizer`, `tracklet` for `TrackletConstructor`). A step of one unit is named after it (`GMMergerTrackFit_def`), variants of one kernel class after the class (`GMMergerHitWeights`), anything else `<first unit>_plus<N>`.
+5. **Entries.** Each unit gets its entry from the tune spaces of `--templates` (default: the bundled ones), e.g. `CFDecodeZSDenseLink` stays at one warp; a kernel without one gets the full block-size range. `PAR` parameters that change a kernel's code are added to the step of that kernel as listed in `tune_spaces/_par_kernels.yaml` (the trace cannot show them).
+
+The tune spaces go to `<output>/tune_spaces` (or `--spaces-out`), each with a comment listing its units and busy time, plus the report `_steps.yaml` with every step, the dropped ones, the overlaps and the kernels that are not units. Running it again replaces the generated files and prints how the steps changed; it refuses a directory with tune spaces it did not write. With `--trace times_raw.csv --parameter-file <run>/baseParams.h` it uses an existing trace of the tuner's profiling (rocprofv2 CSV or nsys JSON lines) instead of running `ca`.
 
 ## Testing
 The unit tests need no GPU, `ca`, ROOT or profiler: they run on static fixtures and fake backends. Run them from a clean shell, without the O2 environment loaded.
@@ -164,7 +191,7 @@ A successful run ends with `N passed, 8 deselected`; the **deselected** tests ar
 | `test_tune_cli.py` | time-budget parsing, number of trials and startup trials |
 | `test_param_header.py` | rewriting launch bounds and `PAR_` macros in the parameter headers |
 | `test_trace_parsing.py` | nsys / rocprof trace parsing (every trace in `tests/fixtures` is checked) |
-| `test_step_timing.py` | splitting traces into events, step durations, exact kernel matching (also of kernels set through links) |
+| `test_step_timing.py` | splitting traces into events, step busy times, exact kernel matching (also of kernels set through links) |
 | `test_logs.py` | detection of kernels failing RTC, wall-time parsing, `ca`/`root` commands (run in the build directory, on the selected GPU, writing only to the run's own folder) |
 | `test_step_tuner.py` | sampling of block sizes / blocks per SM, block-size cap, pruning, resuming studies, the default configuration as trial 0 |
 | `test_orchestrator.py` | every failure path of a tuning iteration and of the trial-0 baseline |
@@ -172,6 +199,8 @@ A successful run ends with `N passed, 8 deselected`; the **deselected** tests ar
 | `test_comparison.py` | Welch's t-test wiring, verdicts, confidence-interval coverage |
 | `test_base_header.py` | base header generated from `ca`'s printout: parsing, links from `GPUParameters.csv` and `_kernel_groups.yaml`, tune spaces checked against it |
 | `test_environment.py` | environment of `ca`: capture, `TUNER_ENV_SETUP` / `TUNER_O2_DIR` / CMake-cache derivation, use for child processes; GPU vendor detection and device queries |
+| `test_step_finder.py` | automatic step finder: units from the header links, grouping by real overlap, busy time, threshold, names, `PAR` attachments, generated tune spaces (also from a real AMD trace), refusal of a study made with another tune space |
+| `test_o2_checks.py` | alarm about known O2 bugs of the `ca` build, read from its GPU library, else from the O2 checkout |
 | `test_config.py` | settings: option, else environment variable, else default, resolved when a command starts; `run_config.yaml` |
 
 The fixtures in `tests/fixtures` are real AMD traces and logs and synthetic NVIDIA ones; see `tests/fixtures/README.md`. To create a fixture from a new profiler output, use `tools/make_fixtures.py`.

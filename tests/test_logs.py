@@ -83,7 +83,9 @@ def bare_backend(ca_dir, output, gpu=None):
     backend.scratch = str(output / "work")
     backend.param_dump, backend.rtc_cache_dir = str(output / "work" / "parameters.out"), str(output / "work" / "rtccache")
     backend.gpu_lang, backend.vRAM, backend.num_events, backend.num_runs = "HIP", 1, None, 3
-    backend.benchmark_backend_log = str(output / "benchmark_backend.log")
+    backend.log_dir = str(output / "logs")
+    (output / "logs").mkdir(exist_ok=True)
+    backend.benchmark_backend_log = str(output / "logs" / "benchmark_backend.log")
     (output / "work").mkdir(exist_ok=True)
     return backend
 
@@ -99,9 +101,9 @@ def test_rtc_keeps_every_attempt_in_history(tmp_path, monkeypatch):
     for _ in range(2):
         with pytest.raises(RuntimeError, match="return code 1"):
             backend.rtc()
-    latest = (tmp_path / "rtc.log").read_text()
+    latest = (tmp_path / "logs" / "rtc.log").read_text()
     assert "attempt 2" in latest and "attempt 1" not in latest
-    history = (tmp_path / "rtc_history.log").read_text()
+    history = (tmp_path / "logs" / "rtc_history.log").read_text()
     assert history.count("===== RTC ") == 2
     assert history.index("error in attempt 1") < history.index("error in attempt 2")
     assert history.count("Benchmark crashed") == 2
@@ -157,4 +159,4 @@ def test_parameter_dump_written_without_shell(tmp_path):
                         f'.x {ca_dir}/share/GPU/tools/dumpGPUDefParam.C("{output}/d.par")', ".q"]
     assert rewritten.read_text() == "#define GPUCA_LB_GPUTPCA 128\n"
     assert header.read_text() == "#define GPUCA_LB_GPUTPCA 256, 2\n"   # the base header is never overwritten
-    assert sorted(p.name for p in output.iterdir()) == ["work"]
+    assert sorted(p.name for p in output.iterdir()) == ["logs", "work"]

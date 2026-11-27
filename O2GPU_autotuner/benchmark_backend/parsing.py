@@ -136,10 +136,25 @@ def kernel_id(name):
     return m.group(0) if m else None
 
 
+def busy_ns(intervals):
+    """Length of the union of the (start, end) intervals: the time at least one of them is running."""
+    total, current_start, current_end = 0, None, None
+    for start, end in sorted(intervals):
+        if current_end is None or start > current_end:
+            if current_end is not None:
+                total += current_end - current_start
+            current_start, current_end = start, end
+        else:
+            current_end = max(current_end, end)
+    return total + (current_end - current_start if current_end is not None else 0)
+
+
 def step_durations_ms(events, kernel_names):
-    """Per event, the span (ms) from the earliest start to the latest end of the kernels named exactly one of
-    `kernel_names` (krnl_<X>, e.g. krnl_GPUTPCExtrapolationTracking, which does not match
-    krnl_GPUTPCExtrapolationTrackingCopyNumbers). Events without such kernels are skipped."""
+    """Per event, the busy time (ms) of the kernels named exactly one of `kernel_names` (krnl_<X>, e.g.
+    krnl_GPUTPCExtrapolationTracking, which does not match krnl_GPUTPCExtrapolationTrackingCopyNumbers): the length of
+    the union of their [start, end] intervals. Concurrent kernels count once, and the gaps between them, where only
+    other kernels (of other steps) run, do not count, so a step's time depends only on its own kernels.
+    Events without such kernels are skipped."""
     names = set(kernel_names)
     if not names:
         return np.array([])
@@ -147,7 +162,7 @@ def step_durations_ms(events, kernel_names):
     for view in events:
         sub = view[view["Kernel_Name"].map(kernel_id).isin(names)]
         if not sub.empty:
-            durations.append((sub["EndNs"].max() - sub["StartNs"].min()) / 1e6)
+            durations.append(busy_ns(zip(sub["StartNs"], sub["EndNs"])) / 1e6)
     return np.array(durations, dtype=float)
 
 

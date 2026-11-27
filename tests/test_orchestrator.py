@@ -125,19 +125,19 @@ def test_log_written(setup, tmp_path):
     orch, _, be = setup
     be.bench_fail = True
     orch.run_iteration()
-    log = (tmp_path / "tune.log").read_text()
+    log = (tmp_path / "logs" / "tune.log").read_text()
     assert "Benchmark failed" in log
 
 
 def test_unattributable_rtc_failure_shows_log_tail(setup, tmp_path):
     # Regression: tune.log said only "return code -6"; the reason (wrong parameter header) was in rtc.log.
     orch, tuners, be = setup
-    (tmp_path / "rtc.log").write_text("AMD_EUS_PER_CU not set in the parameters provided for the AMD GPU\n"
+    (tmp_path / "logs" / "rtc.log").write_text("AMD_EUS_PER_CU not set in the parameters provided for the AMD GPU\n"
                                       "terminate called after throwing an instance of 'std::exception'\n")
     be.rtc_plan = [RuntimeError("Benchmark crashed with return code -6")]
     be.detect = set()
     orch.run_iteration()
-    log = (tmp_path / "tune.log").read_text()
+    log = (tmp_path / "logs" / "tune.log").read_text()
     assert "Last lines of rtc.log" in log and "AMD_EUS_PER_CU not set" in log
 
 
@@ -181,7 +181,7 @@ def test_baseline_failure_does_not_stop_the_tuning(setup, tmp_path, failure):
         be.bench_fail = True
     assert orch.run_baseline(DEFAULTS) == 0
     assert all(t.study.trials == [] for t in tuners.values())
-    assert "[WARN] The default configuration failed" in (tmp_path / "tune.log").read_text()
+    assert "[WARN] The default configuration failed" in (tmp_path / "logs" / "tune.log").read_text()
     be.bench_fail = False
     orch.run_iteration()
     assert all(last(tuners, n)[0] == TrialState.COMPLETE for n in SPACES)

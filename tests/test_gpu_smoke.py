@@ -44,7 +44,7 @@ def test_tuning_produces_studies(tuning_dir):
         trials = optuna.load_study(study_name=name, storage=storage).trials
         assert len(trials) == 3, f"{name}: expected the default configuration (trial 0) and 2 trials"
         assert trials[0].user_attrs.get("baseline"), f"{name}: trial 0 is not the default configuration"
-    assert (tuning_dir / "run_config.yaml").exists() and (tuning_dir / "tune.log").exists()
+    assert (tuning_dir / "run_config.yaml").exists() and (tuning_dir / "logs" / "tune.log").exists()
 
 
 def test_analyze_validates(tuning_dir):

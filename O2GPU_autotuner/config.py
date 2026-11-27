@@ -21,6 +21,7 @@ GPU_VAR = "TUNER_GPU"
 DEFAULT_WORKDIR = os.path.join(PACKAGE_DIR, "..", "..", "standalone")
 DEFAULT_TUNE_SPACE_DIR = os.path.join(PACKAGE_DIR, "tune_spaces")
 RUN_CONFIG = "run_config.yaml"
+LOG_DIR = "logs"                          # <output>/logs: every log of a run
 
 
 def setting(cli_value, var, default=None):
@@ -28,6 +29,13 @@ def setting(cli_value, var, default=None):
     if cli_value is not None:
         return cli_value
     return os.environ.get(var) or default
+
+
+def log_dir(output_dir):
+    """<output_dir>/logs, created if needed."""
+    path = os.path.join(output_dir, LOG_DIR)
+    os.makedirs(path, exist_ok=True)
+    return path
 
 
 def workdir(cli_value=None):
@@ -85,6 +93,7 @@ class RunConfig:
     env_setup: Optional[str] = None   # shell snippet preparing the environment of ca/root (see environment.py)
     workdir: Optional[str] = None     # directory of ca (missing in runs made before it was recorded)
     gpu: Optional[int] = None
+    tune_spaces: Optional[str] = None  # directory of the tune spaces (<output>/tune_spaces with automatic steps)
 
     def save(self, directory):
         with open(os.path.join(directory, RUN_CONFIG), "w") as f:

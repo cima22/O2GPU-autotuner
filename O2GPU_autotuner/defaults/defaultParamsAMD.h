@@ -11,10 +11,9 @@
 #define GPUCA_LB_GPUTPCCreateTrackingData 128
 #define GPUCA_LB_GPUTPCCreateOccupancyMap_fill 256
 #define GPUCA_LB_GPUTPCCreateOccupancyMap_fold 256
-#define GPUCA_LB_GPUTPCGMMergerTrackFit 64, 1
-#define GPUCA_LB_GPUTPCGMMergerTrackFit_def GPUCA_LB_GPUTPCGMMergerTrackFit
-#define GPUCA_LB_GPUTPCGMMergerTrackFit_rebuild GPUCA_LB_GPUTPCGMMergerTrackFit
-#define GPUCA_LB_GPUTPCGMMergerTrackFit_retry GPUCA_LB_GPUTPCGMMergerTrackFit
+#define GPUCA_LB_GPUTPCGMMergerTrackFit_def 64, 1
+#define GPUCA_LB_GPUTPCGMMergerTrackFit_rebuild 64, 1
+#define GPUCA_LB_GPUTPCGMMergerTrackFit_retry 64, 1
 #define GPUCA_LB_GPUTPCGMMergerFollowLoopers 256, 4
 #define GPUCA_LB_GPUTPCGMMergerUnpackResetIds 256
 #define GPUCA_LB_GPUTPCGMMergerSectorRefit 256

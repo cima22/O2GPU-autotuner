@@ -109,7 +109,19 @@ def test_nvidia_printout_unchanged():
 
 
 def test_kernel_groups_file():
-    assert bh.load_groups()["GPUCA_LB_GPUTPCGMMergerTrackFit"] == TRACKFIT
+    assert bh.load_groups() == {}   # the TrackFit variants are tuned independently since O2 split the kernel
+
+
+def test_kernel_groups_link_their_members(tmp_path):
+    groups = tmp_path / "groups.yaml"
+    groups.write_text("GPUCA_LB_GPUTPCGMMergerTrackFit:\n" + "".join(f"  - {k}\n" for k in TRACKFIT))
+    assert bh.load_groups(str(groups)) == {"GPUCA_LB_GPUTPCGMMergerTrackFit": TRACKFIT}
+    text, _ = bh.build_header(amd_defines(), bh.merge_links(bh.csv_links(CSV), bh.load_groups(str(groups))))
+    values = dict(bh.parse_defines(text))
+    assert values["GPUCA_LB_GPUTPCGMMergerTrackFit"] == "64, 8"
+    assert all(values[f"GPUCA_LB_{k}"] == "GPUCA_LB_GPUTPCGMMergerTrackFit" for k in TRACKFIT)
+    tuned = rewrite_header(text, {"GMMergerTrackFit": {"block_size": 128, "blocks_per_sm": 3}})
+    assert all(resolve(tuned, f"GPUCA_LB_{k}") == "128, 3" for k in TRACKFIT)
 
 
 # ---------------------------------------------------------------- the generated header
@@ -130,8 +142,8 @@ def test_generated_header_restores_links(generated):
     assert values["GPUCA_LB_GPUTPCCFNoiseSuppression_updatePeaks"] == "GPUCA_LB_GPUTPCCFNoiseSuppression"
     assert values["GPUCA_LB_COMPRESSION_GATHER"] == "1024"
     assert values["GPUCA_LB_GPUTPCCFDecodeZSLink"] == "GPUCA_WARP_SIZE"
-    assert values["GPUCA_LB_GPUTPCGMMergerTrackFit"] == "64, 8"                  # from _kernel_groups.yaml
-    assert all(values[f"GPUCA_LB_{k}"] == "GPUCA_LB_GPUTPCGMMergerTrackFit" for k in TRACKFIT)
+    assert "GPUCA_LB_GPUTPCGMMergerTrackFit" not in values                       # no group: each variant its own
+    assert all(values[f"GPUCA_LB_{k}"] == "64, 8" for k in TRACKFIT)
     # "64, 16" on this GPU, not the warp size: stays a number, and the reason is reported
     assert values["GPUCA_LB_GPUTPCCFDecodeZSDenseLink"] == "64, 16"
     assert any("DecodeZSDenseLink" in n for n in notes)
@@ -149,11 +161,13 @@ def test_member_differing_from_target_is_kept_separate():
 def test_tuning_follows_links(generated):
     text, _ = generated
     tuned = rewrite_header(text, {"CFNoiseSuppression": {"block_size": 256, "blocks_per_sm": None},
-                                  "GMMergerTrackFit": {"block_size": 128, "blocks_per_sm": 3},
+                                  "GMMergerTrackFit_def": {"block_size": 128, "blocks_per_sm": 3},
                                   "PAR_CF_SCAN_WORKGROUP_SIZE": 224})
     assert resolve(tuned, "GPUCA_LB_GPUTPCCFNoiseSuppression_noiseSuppression") == "256"
     assert resolve(tuned, "GPUCA_LB_GPUTPCCFNoiseSuppression_updatePeaks") == "256"
-    assert all(resolve(tuned, f"GPUCA_LB_{k}") == "128, 3" for k in TRACKFIT)
+    assert resolve(tuned, "GPUCA_LB_GPUTPCGMMergerTrackFit_def") == "128, 3"
+    assert resolve(tuned, "GPUCA_LB_GPUTPCGMMergerTrackFit_rebuild") == "64, 8"     # independent of _def
+    assert resolve(tuned, "GPUCA_LB_GPUTPCGMMergerTrackFit_retry") == "64, 8"
     assert all(resolve(tuned, f"GPUCA_LB_GPUTPCCFStreamCompaction_{k}") == "224" for k in STREAM_COMPACTION)
 
 
@@ -169,11 +183,11 @@ def test_tune_spaces_match_bundled_headers(vendor, spaces):
         assert bh.missing_names(f.read(), spaces) == []
 
 
-def test_renamed_kernel_is_reported_with_suggestions(spaces):
+def test_renamed_kernel_is_reported_with_suggestions():
     # Regression: GMMergerTrackFit was split into _def/_rebuild/_retry in O2. rewrite_header skipped the unknown
     # name, so the mergerTrackFit step tuned nothing and only measured noise.
-    text, _ = bh.build_header(amd_defines(), bh.csv_links(CSV))   # without _kernel_groups.yaml
-    problems = bh.missing_names(text, spaces)
+    text, _ = bh.build_header(amd_defines(), bh.csv_links(CSV))
+    problems = bh.missing_names(text, {"mergerTrackFit": {"GMMergerTrackFit": {}}})   # the tune space before the split
     assert problems == [("mergerTrackFit", "GMMergerTrackFit", ["GMMergerTrackFit_def", "GMMergerTrackFit_rebuild", "GMMergerTrackFit_retry"])]
     message = bh.format_missing(problems, "baseParams.h")
     assert "mergerTrackFit.yaml: GMMergerTrackFit (did you mean: GMMergerTrackFit_def" in message
@@ -201,7 +215,7 @@ def test_generate_base_header(tmp_path, spaces):
     assert path == str(tmp_path / "baseParams.h")
     text = (tmp_path / "baseParams.h").read_text()
     assert "GPUCA_PAR_CF_SCAN_WORKGROUP_SIZE" in dict(bh.parse_defines(text))["GPUCA_LB_GPUTPCCFStreamCompaction_scanUp"]
-    assert (tmp_path / "ca_launch_bounds.log").read_text() == PRINTED
+    assert (tmp_path / "logs" / "ca_launch_bounds.log").read_text() == PRINTED
     assert bh.missing_names(text, spaces) == []
     assert dict(bh.parse_defines(text))["GPUCA_LB_GPUTPCNeighboursFinder"] == "960, 8"   # o2gpu-tune converts on AMD
 
@@ -230,7 +244,7 @@ def test_default_config_of_tune_spaces(generated, spaces):
     # ca's defaults on the MI50 (VEGA column of GPUParameters.csv), through the links where there are some
     assert configs["NeighboursFinder"] == {"block_size": 960, "blocks_per_sm": 8}
     assert configs["TrackletConstructor"] == {"block_size": 512, "blocks_per_sm": 10}
-    assert configs["GMMergerTrackFit"] == {"block_size": 64, "blocks_per_sm": 8}
+    assert all(configs[f"GMMergerTrackFit_{v}"] == {"block_size": 64, "blocks_per_sm": 8} for v in ("def", "rebuild", "retry"))
     assert configs["CFNoiseSuppression"] == {"block_size": 512, "blocks_per_sm": 0}
     assert configs["CFDecodeZSDenseLink"] == {"block_size": 64, "blocks_per_sm": 16}
     assert configs["PAR_CF_SCAN_WORKGROUP_SIZE"] == 512
@@ -273,7 +287,7 @@ def test_link_cycle_stays_unresolved():
 
 def test_step_kernels_follow_the_links(generated, spaces):
     kernels = {step: bh.step_kernels(generated[0], space) for step, space in spaces.items()}
-    assert {f"krnl_{k}": "GMMergerTrackFit" for k in TRACKFIT}.items() <= kernels["mergerTrackFit"].items()
+    assert kernels["mergerTrackFit"] == {f"krnl_{k}": k[len("GPUTPC"):] for k in TRACKFIT}   # each variant its own entry
     clusterizer = kernels["clusterizer"]
     assert all(clusterizer[f"krnl_GPUTPCCFStreamCompaction_{k}"] == "PAR_CF_SCAN_WORKGROUP_SIZE" for k in STREAM_COMPACTION)
     assert clusterizer["krnl_GPUTPCCFNoiseSuppression_noiseSuppression"] == "CFNoiseSuppression"

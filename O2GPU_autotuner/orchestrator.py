@@ -2,6 +2,8 @@ import os
 import math
 from datetime import datetime
 
+from O2GPU_autotuner import config
+
 class Orchestrator:
     def __init__(self, workdir, steps, backend, header_file):
         self.workdir = workdir
@@ -10,8 +12,9 @@ class Orchestrator:
         self.steps = list(steps.values())
         self.timings = {s.name: None for s in self.steps}
         self.header_file = header_file
-        self.log_file = os.path.join(self.workdir, "tune.log")
         os.makedirs(self.workdir, exist_ok=True)
+        self.log_dir = config.log_dir(self.workdir)
+        self.log_file = os.path.join(self.log_dir, "tune.log")
         self._log(f"===== NEW RUN {datetime.now()} =====")
 
     def _log(self, msg):
@@ -60,7 +63,7 @@ class Orchestrator:
         """Compile the sampled configuration. On failure, mark the offending steps as bad
         and retry with the remaining ones. Returns True if the parameter file now holds a
         configuration that compiles, False if no step is left to benchmark."""
-        rtc_log = os.path.join(self.workdir, "rtc.log")
+        rtc_log = os.path.join(self.log_dir, "rtc.log")
         active = self._active_tuners()
         if not active:
             self._log("No active steps, skipping RTC.")
@@ -140,7 +143,7 @@ class Orchestrator:
         for sTuner in tuners:
             sTuner.set_baseline(defaults[sTuner.name])
         try:
-            self._compile(tuners, os.path.join(self.workdir, "rtc.log"))
+            self._compile(tuners, os.path.join(self.log_dir, "rtc.log"))
             self.backend.profile_benchmark()
         except (RuntimeError, TimeoutError) as e:
             self._log(f"[WARN] The default configuration failed ({e}): tuning without a baseline")

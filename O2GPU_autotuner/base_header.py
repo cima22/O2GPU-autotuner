@@ -168,7 +168,7 @@ def missing_names(header_text, spaces):
                 continue
             candidates = sorted(d for d in defined if d.startswith(macro + "_"))
             candidates += [d for d in difflib.get_close_matches(macro, defined, n=3, cutoff=0.75) if d not in candidates]
-            problems.append((step, name, [_name_for(c) for c in candidates]))
+            problems.append((step, name, [name_for(c) for c in candidates]))
     return problems
 
 
@@ -180,7 +180,7 @@ def kernel_for(name):
 def step_kernels(header_text, space):
     """{kernel name in the trace: tune-space entry} for every kernel whose launch bounds the entries of `space` set:
     the kernel of each entry, and each kernel whose GPUCA_LB_ macro links to an entry's macro in the header, e.g. the
-    three GMMergerTrackFit variants for GMMergerTrackFit, the StreamCompaction kernels for PAR_CF_SCAN_WORKGROUP_SIZE."""
+    StreamCompaction kernels for PAR_CF_SCAN_WORKGROUP_SIZE, both NoiseSuppression kernels for CFNoiseSuppression."""
     raw = {macro: value.strip() for macro, value in parse_defines(header_text)}
     entry_of_macro = {macro_for(name): name for name in space or {}}
     kernels = {kernel_for(name): name for name in space or {} if not name.startswith("PAR_")}
@@ -239,7 +239,7 @@ def default_config(header_text, space):
     return config, problems
 
 
-def _name_for(macro):
+def name_for(macro):
     if macro.startswith("GPUCA_LB_GPUTPC"):
         return macro[len("GPUCA_LB_GPUTPC"):]
     return macro[len("GPUCA_"):] if macro.startswith("GPUCA_PAR_") else macro

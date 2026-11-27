@@ -1,0 +1,6 @@
+# Names of the steps found by o2gpu-steps that hold several kernel classes: a step containing the anchor unit
+# (a tune-space entry name) gets the name, so it keeps its name when a small kernel joins or leaves it.
+# The first matching line wins. Steps of one unit are named after it, variants of one kernel class after the class
+# (e.g. GMMergerHitWeights), others <first unit>_plus<N>.
+clusterizer: CFClusterizer
+tracklet: TrackletConstructor

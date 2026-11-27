@@ -23,6 +23,7 @@ dev = ["pytest>=7"]
 [project.scripts]
 o2gpu-tune = "O2GPU_autotuner.tune:main"
 o2gpu-analyze = "O2GPU_autotuner.analyze:main"
+o2gpu-steps = "O2GPU_autotuner.step_finder:main"
 
 [tool.setuptools.packages.find]
 where = ["."]

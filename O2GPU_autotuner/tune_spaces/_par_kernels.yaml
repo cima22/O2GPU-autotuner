@@ -1,0 +1,5 @@
+# GPUCA_PAR_ parameters o2gpu-steps adds to the step of a kernel (a unit name). They change the code of that kernel,
+# which the trace cannot show. Their values come from the template tune spaces (e.g. tracklet.yaml).
+# PARs that kernels follow through the header (PAR_CF_SCAN_WORKGROUP_SIZE) are found from the trace and need no line.
+PAR_NEIGHBOURS_FINDER_UNROLL_GLOBAL: NeighboursFinder
+PAR_NEIGHBOURS_FINDER_UNROLL_SHARED: NeighboursFinder
