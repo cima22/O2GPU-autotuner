@@ -12,7 +12,7 @@ from optuna.study import get_all_study_summaries
 from scipy import stats as sps
 
 from O2GPU_autotuner import config, deterministic, environment, o2_checks
-from O2GPU_autotuner.benchmark_backend.benchmarkBackend import BenchmarkBackend
+from O2GPU_autotuner.backend import BenchmarkBackend
 from O2GPU_autotuner.step_tuner import BASELINE_ATTR
 
 DEFAULT = "default"
@@ -48,9 +48,6 @@ class Comparison:
     improvement_ci_low_pct: float
     improvement_ci_high_pct: float
     verdict: str
-
-    def as_dict(self):
-        return asdict(self)
 
 
 def welch(a, b, confidence=0.95):
@@ -121,10 +118,6 @@ def format_report(c):
 
 
 # --------------------------------------------------------------------------- tuning results
-
-def load_config(output_dir):
-    """The run_config.yaml of a tuning run. Raises FileNotFoundError."""
-    return config.load_run_config(output_dir)
 
 def load_best_from_db(db_path):
     storage = f"sqlite:///{db_path}"
@@ -229,7 +222,7 @@ def write_validation(workdir, rows, comparison):
         writer.writeheader()
         writer.writerows(rows)
     with open(os.path.join(workdir, "validation_summary.yaml"), "w") as f:
-        yaml.safe_dump({k: (v.item() if hasattr(v, "item") else v) for k, v in comparison.as_dict().items()}, f, sort_keys=False)
+        yaml.safe_dump({k: (v.item() if hasattr(v, "item") else v) for k, v in asdict(comparison).items()}, f, sort_keys=False)
 
 DETERMINISTIC_WORKDIR_VAR = "TUNER_DETERMINISTIC_WORKDIR"
 
@@ -243,9 +236,8 @@ def run_deterministic_check(det_dir, workdir, run_config, param_file, tuned_conf
         raise ValueError(f"No ca in the deterministic build directory {det_dir}")
     config.check_dataset(det_dir, run_config["dataset"])
     o2_checks.warn_about_bugs(det_dir, environment.find_o2_dir(det_dir), run_config.get("backend"))
-    backend = backend_factory(workdir, backend=str(run_config["backend"]), num_runs=1, env=env, ca_dir=det_dir, gpu=gpu)
-    backend.dataset = run_config["dataset"]
-    backend.num_events = run_config["nEvents"]
+    backend = backend_factory(workdir, backend=str(run_config["backend"]), num_runs=1, env=env, ca_dir=det_dir, gpu=gpu,
+                              dataset=run_config["dataset"], num_events=run_config["nEvents"])
     scratch = os.path.join(workdir, "work")
     os.makedirs(scratch, exist_ok=True)
     dumps = {DEFAULT: os.path.join(scratch, "deterministic_default.par"),
@@ -324,7 +316,7 @@ def main(argv=None, backend_factory=BenchmarkBackend):
         print(f"[ERROR] Not a directory: {workdir}")
         return 1
     try:
-        run_config = load_config(workdir)
+        run_config = config.load_run_config(workdir)
         ca_dir = config.workdir(args.workdir or run_config.get("workdir"))
         gpu = config.gpu(args.gpu) if args.gpu is not None else run_config.get("gpu")
         child_env, _ = environment.resolve_and_load(resolve_env_setup(args.env_setup, run_config), ca_dir)
@@ -346,9 +338,8 @@ def main(argv=None, backend_factory=BenchmarkBackend):
     reshaped_config = reshape_config(merged_config, merged_user_attrs)
     try:
         backend = backend_factory(workdir, backend=str(run_config["backend"]), num_runs=args.runs, env=child_env,
-                                  ca_dir=ca_dir, gpu=gpu)
-        backend.dataset = run_config["dataset"]
-        backend.num_events = run_config["nEvents"]
+                                  ca_dir=ca_dir, gpu=gpu, dataset=run_config["dataset"],
+                                  num_events=run_config["nEvents"])
         backend.update_param_file({}, param_file, dump_path=dumps[DEFAULT])
         backend.update_param_file(reshaped_config, param_file, modified_header_path=header_path, dump_path=dumps[OPTIMIZED])
         print(f"[INFO] Parameter file written to: {header_path}")

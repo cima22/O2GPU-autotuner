@@ -6,7 +6,7 @@ import pytest
 from conftest import FIXTURES, event_rows, make_trace
 
 from O2GPU_autotuner.base_header import step_kernels
-from O2GPU_autotuner.benchmark_backend.parsing import (
+from O2GPU_autotuner.traces import (
     LAST_KERNEL,
     busy_ns,
     mean_std,

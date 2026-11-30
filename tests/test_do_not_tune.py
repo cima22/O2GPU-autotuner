@@ -3,7 +3,7 @@ import pytest
 
 from O2GPU_autotuner import config
 from O2GPU_autotuner import spaces as tune_spaces
-from O2GPU_autotuner.benchmark_backend.parsing import rewrite_header
+from O2GPU_autotuner.base_header import rewrite_header
 
 REBUILD = "PAR_TPC_MERGER_REBUILD_CONSTRAINED_ROW_MEMORY"
 

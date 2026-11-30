@@ -14,7 +14,7 @@ import subprocess
 import pytest
 
 from O2GPU_autotuner import config, environment, gpu
-from O2GPU_autotuner.benchmark_backend.benchmarkBackend import GPU_MEMORY, BenchmarkBackend
+from O2GPU_autotuner.backend import GPU_MEMORY, BenchmarkBackend
 
 pytestmark = pytest.mark.gpu
 

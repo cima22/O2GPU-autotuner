@@ -194,7 +194,7 @@ def test_main_uses_the_tuning_ca_dir_and_gpu(make_workdir, tmp_path, argv, expec
     other.mkdir()
     received = {}
 
-    def factory(out, backend, num_runs=None, env=None, ca_dir=None, gpu=None):
+    def factory(out, backend, num_runs=None, env=None, ca_dir=None, gpu=None, **kwargs):
         received.update(ca_dir=ca_dir, gpu=gpu)
         return FakeBackend()
 

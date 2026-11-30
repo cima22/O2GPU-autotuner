@@ -10,8 +10,8 @@ from O2GPU_autotuner import base_header as bh
 from O2GPU_autotuner import config, tune
 from O2GPU_autotuner import spaces as tune_spaces
 from O2GPU_autotuner import step_finder as sf
-from O2GPU_autotuner.benchmark_backend.parsing import split_events
 from O2GPU_autotuner.step_tuner import StepTuner
+from O2GPU_autotuner.traces import read_trace, split_events
 
 MS = 1_000_000
 HEADER = """#define GPUCA_WARP_SIZE 64
@@ -365,7 +365,7 @@ def test_tune_finds_the_steps_once_per_output(tmp_path, monkeypatch, capsys):
         calls.append(parameter_file)
         trace = output / "times_raw.csv"
         trace.write_text((FIXTURES / "amd" / "times_raw_3events.csv").read_text())
-        return split_events(sf.read_trace(str(trace))), str(trace)
+        return split_events(read_trace(str(trace))), str(trace)
 
     monkeypatch.setattr(sf, "profile_views", profile)
     spaces, seconds = tune.auto_tune_spaces(None, str(header), header.read_text(), str(output), 0.01)

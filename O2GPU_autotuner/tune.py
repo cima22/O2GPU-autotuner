@@ -6,9 +6,9 @@ import re
 import subprocess
 import time
 
-from O2GPU_autotuner import base_header, config, environment, o2_checks, spaces, step_finder
+from O2GPU_autotuner import base_header, config, environment, spaces, step_finder
+from O2GPU_autotuner.backend import add_run_options, prepare_run
 from O2GPU_autotuner.base_header import BUNDLED
-from O2GPU_autotuner.benchmark_backend.benchmarkBackend import BenchmarkBackend
 from O2GPU_autotuner.orchestrator import Orchestrator
 from O2GPU_autotuner.step_tuner import StepTuner
 
@@ -107,18 +107,10 @@ def resolve_trials(trials, startup, estimate):
 def parse_args(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", default=None, help=f"Directory to store tuning results and logs (default: ${config.OUTPUT_DIR_VAR}, else ./tuning_results)")
-    parser.add_argument("--dataset", default=None, help=f"Dataset to use for benchmarking: a directory in <workdir>/events (default: ${config.DATASET_VAR})")
-    parser.add_argument("--nEvents", type=int, help="Override number of events for benchmarking")
+    add_run_options(parser)
     parser.add_argument("--trials", type=int, help="Override automatically computed number of trials")
     parser.add_argument("--startup", type=int, help="Override automatically computed number of startup iterations")
     parser.add_argument("--time-budget", default="30m", help="Time budget for tuning: minutes (30m), hours (1h), or hh:mm (1:30)")
-    parser.add_argument("--backend", default="auto", help="Force a backend: auto, nvidia, amd")
-    parser.add_argument("--workdir", default=None,
-                        help=f"Directory of the standalone build containing ca, events/, include/GPU and share/GPU "
-                             f"(default: ${config.WORKDIR_VAR}, else ../standalone next to this repository)")
-    parser.add_argument("--gpu", default=None,
-                        help=f"GPU device index used by ca (--gpuDevice) and the device queries (default: ${config.GPU_VAR}, "
-                             "else ca's automatic choice). Runs on different GPUs can share a build: give each its own --output.")
     parser.add_argument("--tune-spaces", default=None,
                         help=f"Steps to tune: '{AUTO}' finds them from a profiling run of the defaults (as o2gpu-steps) "
                              f"into <output>/{AUTO_SPACES}, reused when the run is continued; '{BUNDLED}' the hand-written "
@@ -127,51 +119,19 @@ def parse_args(argv=None):
     parser.add_argument("--step-threshold", type=float, default=step_finder.DEFAULT_THRESHOLD,
                         help="With automatic steps: drop the steps whose busy time is below this fraction of the GPU "
                              "busy time of an event (default 0.01)")
-    parser.add_argument("--parameter-file", default=None,
-                        help="Parameter header used as the base of the tuning, or 'bundled' for "
-                             "O2GPU_autotuner/defaults/defaultParams{AMD,NVIDIA}.h of the detected GPU vendor. "
-                             f"Default: ${config.PARAMETER_FILE_VAR}, else generated from the defaults of ca "
-                             "(--RTCTECHprintLaunchBounds) into <output>/baseParams.h.")
-    parser.add_argument("--env-setup", default=None,
-                        help="Shell snippet preparing the environment for ca/root/profilers, e.g. "
-                             "'cd ~/alice && source O2/GPU/GPUTracking/Standalone/cmake/prepare.sh', or 'none'. "
-                             f"Default: ${environment.ENV_VAR}, else prepare.sh of ${environment.O2_DIR_VAR}, "
-                             "else of the O2 checkout recorded in the CMake cache of the build in the workdir, "
-                             "else the current environment.")
     return parser.parse_args(argv)
 
 
 def main(argv=None):
     environment.line_buffered_output()
     args = parse_args(argv)
+    output_dir = config.output_dir(args.output)
+    profile_seconds = None
     try:
-        workdir = config.workdir(args.workdir)
-        gpu = config.gpu(args.gpu)
-        dataset = config.dataset(args.dataset)
-        explicit_parameter_file = config.parameter_file(args.parameter_file)
         tune_space_mode, tune_space_dir = tune_space_choice(args.tune_spaces)
         if not 0 <= args.step_threshold < 1:
             raise ValueError("--step-threshold is a fraction in [0, 1)")
-        child_env, env_setup = environment.resolve_and_load(args.env_setup, workdir)
-    except (RuntimeError, ValueError) as e:
-        print(f"[ERROR] {e}")
-        return 1
-
-    output_dir = config.output_dir(args.output)
-    os.makedirs(output_dir, exist_ok=True)
-
-    profile_seconds = None
-    try:
-        config.check_dataset(workdir, dataset)
-        backend = BenchmarkBackend(output_dir, backend=args.backend, env=child_env, ca_dir=workdir, gpu=gpu)
-        backend.dataset = dataset
-        if args.nEvents is not None:
-            backend.num_events = args.nEvents
-        o2_checks.warn_about_bugs(workdir, environment.find_o2_dir(workdir), backend.backend)
-        if explicit_parameter_file:
-            parameter_file = base_header.resolve_parameter_file(explicit_parameter_file, backend.backend)
-        else:
-            parameter_file = base_header.generate_base_header(backend, output_dir, environment.find_o2_dir(workdir))
+        backend, parameter_file, env_setup = prepare_run(args, output_dir)
         with open(parameter_file, errors="replace") as f:
             header_text = f.read()
         if tune_space_mode == AUTO:
@@ -188,11 +148,12 @@ def main(argv=None):
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as e:
         print(f"[ERROR] {e}")
         return 1
+    gpu = backend.gpu
     print(f"[INFO] GPU vendor: {backend.backend}{'' if gpu is None else f' (device {gpu})'}, parameter file: {parameter_file}")
 
     config.RunConfig(
         output=output_dir,
-        dataset=dataset,
+        dataset=backend.dataset,
         nEvents=args.nEvents,
         trials=args.trials,
         startup=args.startup,
@@ -200,7 +161,7 @@ def main(argv=None):
         parameter_file=parameter_file,
         backend=backend.backend,                        # the detected one, so analyze does not detect again
         env_setup=env_setup or environment.DISABLED,   # what was actually used, so analyze does the same
-        workdir=workdir,
+        workdir=backend.ca_dir,
         gpu=gpu,
         tune_spaces=tune_space_dir,
     ).save(output_dir)

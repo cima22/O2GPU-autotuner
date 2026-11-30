@@ -1,7 +1,7 @@
 import pytest
 from conftest import DEFAULT_HEADERS
 
-from O2GPU_autotuner.benchmark_backend.parsing import rewrite_header
+from O2GPU_autotuner.base_header import rewrite_header
 
 
 def changed_lines(before, after):

@@ -7,8 +7,7 @@ import os
 import optuna
 from optuna.distributions import CategoricalDistribution, FloatDistribution, IntDistribution
 
-from O2GPU_autotuner import base_header
-from O2GPU_autotuner.benchmark_backend import parsing
+from O2GPU_autotuner import base_header, traces
 
 BASELINE_ATTR = "baseline"   # user attribute of the trial holding the default configuration (see record_baseline)
 TUNE_SPACE_ATTR = "tune_space"   # user attribute of the study: the tune space its trials were sampled from
@@ -74,7 +73,7 @@ class StepTuner:
     def measure(self):
         """Mean busy time (ms) per event of this step's kernels in the last profiled run (NaN if they did not run).
         Also appended, with the configuration, to <output_dir>/<step>_step_stats.csv."""
-        mean, std = parsing.mean_std(self.backend.busy_times_ms(list(self.kernels)))
+        mean, std = traces.mean_std(self.backend.busy_times_ms(list(self.kernels)))
         path = os.path.join(self.output_dir, f"{self.name}_step_stats.csv")
         new = not os.path.exists(path)
         with open(path, "a", newline="") as f:

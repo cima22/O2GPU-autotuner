@@ -7,7 +7,7 @@ import subprocess
 import pytest
 
 from O2GPU_autotuner import environment, gpu
-from O2GPU_autotuner.benchmark_backend.benchmarkBackend import BenchmarkBackend, run_and_log
+from O2GPU_autotuner.backend import BenchmarkBackend, run_and_log
 
 
 @pytest.fixture

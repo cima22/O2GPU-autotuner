@@ -19,7 +19,7 @@ from collections import Counter
 
 import yaml
 
-from O2GPU_autotuner import config, environment
+from O2GPU_autotuner import config, environment, spaces
 
 PRINT_MARKER = "RTC Launch Bounds:"
 PRINT_OPTION = ["--RTCTECHprintLaunchBounds", "2"]
@@ -157,7 +157,7 @@ def build_header(defines, links, source="ca --RTCTECHprintLaunchBounds 2"):
 
 
 def macro_for(name):
-    """The header macro a tune-space entry rewrites (see parsing.rewrite_header)."""
+    """The header macro a tune-space entry rewrites (see rewrite_header)."""
     return f"GPUCA_{name}" if name.startswith("PAR_") else f"GPUCA_LB_GPUTPC{name}"
 
 
@@ -257,6 +257,63 @@ def format_missing(problems, header):
         lines.append(f"  - {step}.yaml: {name}{hint}")
     lines.append("Fix the tune spaces, or link the new names in tune_spaces/_kernel_groups.yaml.")
     return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- setting values
+
+def rewrite_header(text, kernels_config):
+    """Return `text` (a GPU parameter header) with launch bounds and PAR macros replaced.
+
+    kernels_config maps
+      - kernel name -> {"block_size": int|None, "blocks_per_sm": int|None}
+        (rewrites `#define GPUCA_LB_GPUTPC<kernel> <block_size>[, <blocks_per_sm>]`;
+        blocks_per_sm == 0 drops the second value, None leaves it untouched)
+      - "PAR_<NAME>" -> value  (rewrites `#define GPUCA_PAR_<NAME> <value>`)
+    Lines that do not match any entry are returned unchanged.
+    Raises ValueError for a parameter of spaces.do_not_tune().
+    """
+    forbidden = sorted(set(kernels_config) & set(spaces.do_not_tune()))
+    if forbidden:
+        raise ValueError(f"Refusing to change {', '.join(forbidden)}: listed in {spaces.DO_NOT_TUNE_FILE}")
+    macro_updates = {}
+    kernel_updates = {}
+    for key, value in kernels_config.items():
+        if isinstance(value, dict):
+            kernel_updates[key] = value
+        elif key.startswith("PAR_"):
+            macro_updates[f"GPUCA_{key}"] = value
+
+    new_lines = []
+    for line in text.splitlines(keepends=True):
+        stripped = line.strip()
+        for macro_name, macro_value in macro_updates.items():
+            if re.match(rf"#define\s+{re.escape(macro_name)}(\s|$)", stripped):
+                line = f"#define {macro_name} {macro_value}\n"
+                break
+        for kernel_name, bounds in kernel_updates.items():
+            define_name = f"GPUCA_LB_GPUTPC{kernel_name}"
+            match = re.match(rf"^(\s*#define\s+{re.escape(define_name)}\s+)(.*)", line)
+            if not match:
+                continue
+            prefix = match.group(1)
+            existing_vals = [v.strip() for v in match.group(2).strip().split(",") if v.strip()]
+            if not existing_vals:
+                continue
+            if bounds.get("block_size") is not None:
+                existing_vals[0] = str(bounds["block_size"])
+            bpsm = bounds.get("blocks_per_sm")
+            if bpsm is not None:
+                if bpsm > 0:
+                    if len(existing_vals) >= 2:
+                        existing_vals[1] = str(bpsm)
+                    else:
+                        existing_vals.append(str(bpsm))
+                else:
+                    existing_vals = existing_vals[:1]
+            line = f"{prefix}{', '.join(existing_vals)}\n"
+            break
+        new_lines.append(line)
+    return "".join(new_lines)
 
 
 # --------------------------------------------------------------------------- the header of a run

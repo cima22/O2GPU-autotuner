@@ -5,8 +5,9 @@ import pytest
 from conftest import FIXTURES
 
 from O2GPU_autotuner import gpu
-from O2GPU_autotuner.benchmark_backend.benchmarkBackend import VENDORS, BenchmarkBackend
-from O2GPU_autotuner.benchmark_backend.parsing import (
+from O2GPU_autotuner.backend import (
+    VENDORS,
+    BenchmarkBackend,
     detect_failing_kernels_amd,
     detect_failing_kernels_nvidia,
     parse_wall_times_ms,

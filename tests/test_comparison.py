@@ -1,5 +1,6 @@
 """Validation statistics of o2gpu-analyze (Welch's t-test via scipy, verdicts, report)."""
 import math
+from dataclasses import asdict
 
 import numpy as np
 import pytest
@@ -92,5 +93,5 @@ def test_report_and_dict():
     c = analyze.compare([100.0, 101.0, 99.0], [90.0, 91.0, 89.0])
     report = analyze.format_report(c)
     assert "IMPROVEMENT" in report and "95% CI" in report and "Welch" in report
-    d = c.as_dict()
+    d = asdict(c)
     assert d["verdict"] == analyze.IMPROVEMENT and d["n_default"] == 3

@@ -9,7 +9,7 @@ import optuna
 import pandas as pd
 import pytest
 
-from O2GPU_autotuner.benchmark_backend.parsing import LAST_KERNEL, TRACE_COLUMNS
+from O2GPU_autotuner.traces import LAST_KERNEL, TRACE_COLUMNS
 
 optuna.logging.set_verbosity(optuna.logging.ERROR)
 

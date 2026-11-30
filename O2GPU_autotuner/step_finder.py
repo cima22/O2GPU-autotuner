@@ -14,7 +14,7 @@ kernels that run one after the other: their timestamps can overlap by a fraction
 that never run at the same time do not influence each other's time and get separate steps; the tuner tunes all steps
 in the same iterations (one compile and one ca run for all), so separate steps cost nothing.
 
-A step is timed by the busy time of its own kernels (parsing.step_durations_ms): the length of the union of their
+A step is timed by the busy time of its own kernels (traces.step_durations_ms): the length of the union of their
 intervals per event. Steps whose busy time is below `threshold` of the busy time of all kernels of an event are
 dropped: their units keep their defaults.
 
@@ -30,8 +30,8 @@ from dataclasses import dataclass, field
 
 import yaml
 
-from O2GPU_autotuner import base_header, config, environment, spaces
-from O2GPU_autotuner.benchmark_backend import parsing
+from O2GPU_autotuner import base_header, config, environment, spaces, traces
+from O2GPU_autotuner.backend import add_run_options, prepare_run
 
 NAMES_FILE = "_step_names.yaml"      # {step name: anchor unit}
 PAR_FILE = "_par_kernels.yaml"       # {PAR_X: unit whose step tunes it}
@@ -81,20 +81,20 @@ class Event:
 
 
 def collect_events(views, units):
-    """Events (parsing.split_events views) with at least one tunable kernel, as Event."""
+    """Events (traces.split_events views) with at least one tunable kernel, as Event."""
     events = []
     for view in views:
         view = view.dropna(subset=["StartNs", "EndNs"])
         launches, other = [], {}
         for name, start, end in zip(view["Kernel_Name"], view["StartNs"], view["EndNs"]):
-            kernel = parsing.kernel_id(name)
+            kernel = traces.kernel_id(name)
             if kernel in units:
                 launches.append((int(start), int(end), units[kernel]))
             else:
                 other.setdefault(kernel or str(name), []).append((int(start), int(end)))
         if launches:
-            events.append(Event(launches, parsing.busy_ns(zip(view["StartNs"].astype("int64"), view["EndNs"].astype("int64"))),
-                                {k: parsing.busy_ns(v) for k, v in other.items()}))
+            events.append(Event(launches, traces.busy_ns(zip(view["StartNs"].astype("int64"), view["EndNs"].astype("int64"))),
+                                {k: traces.busy_ns(v) for k, v in other.items()}))
     return events
 
 
@@ -194,9 +194,9 @@ def find_steps(events, threshold=DEFAULT_THRESHOLD, min_overlap=DEFAULT_MIN_OVER
             per_unit.setdefault(unit, []).append((start, end))
             per_group.setdefault(group_of[unit], []).append((start, end))
         for unit, intervals in per_unit.items():
-            unit_busy[unit].append(parsing.busy_ns(intervals))
+            unit_busy[unit].append(traces.busy_ns(intervals))
         for group, intervals in per_group.items():
-            group_busy[group].append(parsing.busy_ns(intervals))
+            group_busy[group].append(traces.busy_ns(intervals))
     event_busy = _mean_ms([e.busy_ns for e in events], n)
 
     # Busiest first, also for the names: a small (perhaps dropped) step never takes the name of a bigger one.
@@ -397,37 +397,6 @@ def format_result(result, threshold):
 
 # --------------------------------------------------------------------------- trace sources
 
-def read_trace(path):
-    """Kernel table of a trace written by the tuner's profiling: rocprofv3/rocprofv2 CSV (AMD) or nsys JSON lines (NVIDIA)."""
-    if path.endswith(".csv"):
-        return parsing.parse_amd_trace(path)
-    if path.endswith(".jsonl"):
-        return parsing.parse_nvidia_trace(path)
-    raise ValueError(f"Unknown trace format: {path} (expected the tuner's times_raw.csv from rocprofv3/rocprofv2 or "
-                     "times_raw.jsonl from nsys)")
-
-
-def profile_defaults(args, output_dir):
-    """Run ca once under the profiler with the default launch bounds. Returns (trace views, parameter file, source)."""
-    from O2GPU_autotuner.benchmark_backend.benchmarkBackend import BenchmarkBackend
-    workdir = config.workdir(args.workdir)
-    gpu = config.gpu(args.gpu)
-    dataset = config.dataset(args.dataset)
-    explicit = config.parameter_file(args.parameter_file)
-    child_env, _ = environment.resolve_and_load(args.env_setup, workdir)
-    config.check_dataset(workdir, dataset)
-    backend = BenchmarkBackend(output_dir, backend=args.backend, env=child_env, ca_dir=workdir, gpu=gpu)
-    backend.dataset = dataset
-    if args.nEvents is not None:
-        backend.num_events = args.nEvents
-    if explicit:
-        parameter_file = base_header.resolve_parameter_file(explicit, backend.backend)
-    else:
-        parameter_file = base_header.generate_base_header(backend, output_dir, environment.find_o2_dir(workdir))
-    views, trace = profile_views(backend, parameter_file)
-    return views, parameter_file, trace
-
-
 def profile_views(backend, parameter_file):
     """Run ca once under the profiler with the values of `parameter_file` (dataset and events: those of `backend`).
     Returns (trace views, trace file)."""
@@ -490,15 +459,7 @@ def parse_args(argv=None):
     parser.add_argument("--templates", default=None,
                         help="Tune-space directory giving the entry of each unit, the step names (_step_names.yaml) and "
                              f"the PAR attachments (_par_kernels.yaml) (default: ${config.TUNE_SPACE_DIR_VAR}, else the bundled ones)")
-    parser.add_argument("--dataset", default=None, help=f"Dataset for the profiling run (default: ${config.DATASET_VAR})")
-    parser.add_argument("--nEvents", type=int, help="Number of events of the profiling run (default: 3 runs over the dataset)")
-    parser.add_argument("--backend", default="auto", help="Force a backend: auto, nvidia, amd")
-    parser.add_argument("--workdir", default=None, help=f"Directory of the standalone build (default: ${config.WORKDIR_VAR})")
-    parser.add_argument("--gpu", default=None, help=f"GPU device index used by ca (default: ${config.GPU_VAR})")
-    parser.add_argument("--parameter-file", default=None,
-                        help="Base header: the defaults profiled, and the links between kernels and units. Default: "
-                             f"${config.PARAMETER_FILE_VAR}, else generated from the defaults of ca, as o2gpu-tune does.")
-    parser.add_argument("--env-setup", default=None, help="Shell snippet preparing the environment, as for o2gpu-tune")
+    add_run_options(parser)
     return parser.parse_args(argv)
 
 
@@ -519,11 +480,11 @@ def main(argv=None):
             if not parameter_file or parameter_file == "bundled" or not os.path.isfile(parameter_file):
                 raise ValueError("--trace needs --parameter-file <base header of the traced run> (e.g. <run>/baseParams.h)")
             sources = [os.path.realpath(t) for t in args.trace]
-            views = [v for t in sources for v in parsing.split_events(read_trace(t))]
+            views = [v for t in sources for v in traces.split_events(traces.read_trace(t))]
         else:
-            os.makedirs(output_dir, exist_ok=True)
-            views, parameter_file, source = profile_defaults(args, output_dir)
-            sources = [source]
+            backend, parameter_file, _ = prepare_run(args, output_dir)
+            views, trace = profile_views(backend, parameter_file)
+            sources = [trace]
         with open(parameter_file, errors="replace") as f:
             header_text = f.read()
         find_and_write(views, header_text, template_dir, spaces_out, sources, args.threshold, args.min_overlap,

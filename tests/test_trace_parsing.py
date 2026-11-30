@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from conftest import FIXTURES
 
-from O2GPU_autotuner.benchmark_backend.parsing import (
+from O2GPU_autotuner.traces import (
     LAST_KERNEL,
     TRACE_COLUMNS,
     parse_amd_trace,
