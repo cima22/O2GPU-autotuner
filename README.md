@@ -202,7 +202,7 @@ A successful run ends with `N passed, 8 deselected`; the **deselected** tests ar
 The code is checked with [Ruff](https://docs.astral.sh/ruff/), a linter (configured in `pyproject.toml`: syntax errors, unused or undefined names, import order). `ruff check .` lists the problems, `ruff check --fix .` fixes the simple ones.
 
 #### Continuous integration
-`.github/workflows/tests.yml` runs `ruff check .` and the unit tests on GitHub at every push and pull request, with Python 3.9 and 3.12. The result is shown as a check mark (or a cross) next to the commit and in the pull request; the logs are in the **Actions** tab of the repository. The GPU tests do not run there.
+`.github/workflows/tests.yml` runs `ruff check .` and the unit tests on GitHub at every push and pull request, with Python 3.12 (that of epn035). The result is shown as a check mark (or a cross) next to the commit and in the pull request; the logs are in the **Actions** tab of the repository. The GPU tests do not run there.
 
 | Test file | Covers |
 |---|---|
