@@ -7,7 +7,7 @@ PAR_CF_SCAN_WORKGROUP_SIZE, both NoiseSuppression kernels -> CFNoiseSuppression)
 macro (GPUCA_WARP_SIZE, GPUCA_LB_COMPRESSION_GATHER) or have none (rocprim, runtime copies and memsets) are not units.
 
 Two units are in the same step when their kernels really run at the same time: a launch of one overlaps a launch of
-the other for more than `min_overlap` of the shorter of the two and more than `min_shared_us`, in any event. They
+the other for more than MIN_OVERLAP of the shorter of the two and more than MIN_SHARED_US, in any event. They
 share the GPU then, so the time of one depends on the launch bounds of the other. (The absolute minimum keeps apart
 kernels that run one after the other: their timestamps can overlap by a fraction of a microsecond, which is more than
 1 % of a kernel of a few microseconds.) The steps are the connected components of these overlaps. Units
@@ -38,8 +38,8 @@ PAR_FILE = "_par_kernels.yaml"       # {PAR_X: unit whose step tunes it}
 REPORT_FILE = "_steps.yaml"          # written next to the generated tune spaces
 DEFAULT_ENTRY = {"block_size": {"type": "range", "min": 1, "max_value": "max_block_size", "step": 1}}
 DEFAULT_THRESHOLD = 0.01
-DEFAULT_MIN_OVERLAP = 0.01
-DEFAULT_MIN_SHARED_US = 1.0
+MIN_OVERLAP = 0.01       # two launches run at the same time if they overlap for more than this of the shorter one
+MIN_SHARED_US = 1.0      # ... and for more than this: kernels run one after the other overlap by less in the trace
 
 
 # --------------------------------------------------------------------------- units
@@ -77,7 +77,6 @@ def unit_class(unit):
 class Event:
     launches: list          # [(start ns, end ns, unit)] of the tunable kernels
     busy_ns: int            # busy time of all kernels of the event (tunable or not)
-    other: dict             # {kernel: busy ns} of the kernels that are not units
 
 
 def collect_events(views, units):
@@ -85,20 +84,15 @@ def collect_events(views, units):
     events = []
     for view in views:
         view = view.dropna(subset=["StartNs", "EndNs"])
-        launches, other = [], {}
-        for name, start, end in zip(view["Kernel_Name"], view["StartNs"], view["EndNs"]):
-            kernel = traces.kernel_id(name)
-            if kernel in units:
-                launches.append((int(start), int(end), units[kernel]))
-            else:
-                other.setdefault(kernel or str(name), []).append((int(start), int(end)))
+        launches = [(int(start), int(end), units[traces.kernel_id(name)])
+                    for name, start, end in zip(view["Kernel_Name"], view["StartNs"], view["EndNs"])
+                    if traces.kernel_id(name) in units]
         if launches:
-            events.append(Event(launches, traces.busy_ns(zip(view["StartNs"].astype("int64"), view["EndNs"].astype("int64"))),
-                                {k: traces.busy_ns(v) for k, v in other.items()}))
+            events.append(Event(launches, traces.busy_ns(zip(view["StartNs"].astype("int64"), view["EndNs"].astype("int64")))))
     return events
 
 
-def overlapping_pairs(launches, min_overlap=DEFAULT_MIN_OVERLAP, min_shared_us=DEFAULT_MIN_SHARED_US):
+def overlapping_pairs(launches, min_overlap=MIN_OVERLAP, min_shared_us=MIN_SHARED_US):
     """{(unit a, unit b)} (a < b) of the units with launches running at the same time for more than `min_overlap` of
     the shorter of the two launches and more than `min_shared_us` microseconds."""
     pairs, active = set(), []
@@ -132,7 +126,6 @@ class Result:
     steps: list
     n_events: int
     event_busy_ms: float
-    other_ms: dict                  # {kernel: mean busy ms} of the kernels that are not units
     notes: list
 
 
@@ -168,8 +161,7 @@ def _components(units, pairs):
     return {u: find(u) for u in parent}
 
 
-def find_steps(events, threshold=DEFAULT_THRESHOLD, min_overlap=DEFAULT_MIN_OVERLAP, anchors=None, par_units=None,
-               min_shared_us=DEFAULT_MIN_SHARED_US, forbidden=None):
+def find_steps(events, threshold=DEFAULT_THRESHOLD, anchors=None, par_units=None, forbidden=None):
     """Group the units of `events` into steps (see the module docstring). Returns a Result. `forbidden`: names never
     tuned (spaces.do_not_tune()); such PARs are not attached."""
     anchors, par_units, notes, forbidden = anchors or {}, par_units or {}, [], forbidden or {}
@@ -177,11 +169,9 @@ def find_steps(events, threshold=DEFAULT_THRESHOLD, min_overlap=DEFAULT_MIN_OVER
     all_units, pair_events = set(), {}
     for event in events:
         all_units.update(unit for _, _, unit in event.launches)
-        for pair in overlapping_pairs(event.launches, min_overlap, min_shared_us):
+        for pair in overlapping_pairs(event.launches):
             pair_events[pair] = pair_events.get(pair, 0) + 1
     group_of = _components(all_units, pair_events)
-    # the steps there would be with the overlaps seen in at least half of the events only
-    common_of = _components(all_units, [p for p, count in pair_events.items() if count * 2 >= n])
 
     groups = {}
     for unit, group in group_of.items():
@@ -217,11 +207,6 @@ def find_steps(events, threshold=DEFAULT_THRESHOLD, min_overlap=DEFAULT_MIN_OVER
         else:
             used[name] = 1
         overlaps = sorted((a, b, c) for (a, b), c in pair_events.items() if a in members)
-        if len({common_of[u] for u in members}) > 1:
-            rare = [f"{a} and {b} in {count} of {n} events" for a, b, count in overlaps
-                    if count * 2 < n and common_of[a] != common_of[b]]
-            notes.append(f"Step {name} is one step only because of overlaps seen in fewer than half of the events: "
-                         f"{'; '.join(rare)}.")
         steps.append(Step(name, units, busy, fraction, fraction >= threshold, overlaps))
 
     for par, unit in par_units.items():
@@ -234,13 +219,7 @@ def find_steps(events, threshold=DEFAULT_THRESHOLD, min_overlap=DEFAULT_MIN_OVER
             notes.append(f"{par}: its kernel {unit} is in the dropped step {owner.name}, so it is not tuned.")
         elif par not in owner.units:
             owner.pars.append(par)
-
-    other = {}
-    for event in events:
-        for kernel, busy in event.other.items():
-            other[kernel] = other.get(kernel, 0) + busy
-    other_ms = {k: v / n / 1e6 for k, v in sorted(other.items(), key=lambda kv: -kv[1])} if n else {}
-    return Result(steps, n, event_busy, other_ms, notes)
+    return Result(steps, n, event_busy, notes)
 
 
 # --------------------------------------------------------------------------- tune spaces
@@ -309,27 +288,7 @@ def check_output_dir(out_dir):
     return previous
 
 
-def membership_changes(previous, steps):
-    """Lines describing how the kept steps differ from the `previous` report of the same directory."""
-    if not previous:
-        return []
-    before = {s["name"]: set(s.get("units", {})) | set(s.get("pars", [])) for s in previous.get("steps", []) if s.get("kept")}
-    after = {s.name: set(s.units) | set(s.pars) for s in steps if s.kept}
-    lines = []
-    for name in sorted(before.keys() | after.keys()):
-        if name not in after:
-            lines.append(f"step {name} is no longer generated")
-        elif name not in before:
-            lines.append(f"new step {name}")
-        elif before[name] != after[name]:
-            added, removed = sorted(after[name] - before[name]), sorted(before[name] - after[name])
-            lines.append(f"step {name} changed:" + (f" added {', '.join(added)}" if added else "")
-                         + (f" removed {', '.join(removed)}" if removed else ""))
-    return lines
-
-
-def write_steps(out_dir, result, templates, sources, threshold, min_overlap, previous=None,
-                min_shared_us=DEFAULT_MIN_SHARED_US, forbidden=None):
+def write_steps(out_dir, result, templates, sources, threshold, previous=None, forbidden=None):
     """Write one <step>.yaml per kept step and the report _steps.yaml to `out_dir`. Returns {step: path}."""
     os.makedirs(out_dir, exist_ok=True)
     for old in (s["name"] for s in (previous or {}).get("steps", []) if s.get("kept")):
@@ -353,25 +312,15 @@ def write_steps(out_dir, result, templates, sources, threshold, min_overlap, pre
         written[step.name] = path
     report = {
         "generated": stamp, "sources": list(sources), "events": result.n_events,
-        "event_busy_ms": round(result.event_busy_ms, 3), "threshold": threshold, "min_overlap": min_overlap,
-        "min_shared_us": min_shared_us,
+        "event_busy_ms": round(result.event_busy_ms, 3), "threshold": threshold,
         "steps": [{"name": s.name, "kept": s.kept, "busy_ms": round(s.busy_ms, 3), "fraction": round(s.fraction, 5),
                    "units": {u: round(ms, 3) for u, ms in s.units.items()}, "pars": s.pars,
                    "overlaps": [[a, b, c] for a, b, c in s.overlaps]} for s in result.steps],
-        "not_units_ms": {k: round(v, 3) for k, v in result.other_ms.items()},
         "notes": result.notes,
     }
     with open(os.path.join(out_dir, REPORT_FILE), "w") as f:
         yaml.safe_dump(report, f, sort_keys=False)
     return written
-
-
-def short_kernel_name(name):
-    """A trace kernel name without template arguments, signature and suffix: void rocprim::detail::block_sort_kernel."""
-    for stop in ("<", "(", " [clone", ".kd"):
-        if stop in name:
-            name = name[:name.index(stop)]
-    return name.strip()
 
 
 def format_result(result, threshold):
@@ -385,13 +334,6 @@ def format_result(result, threshold):
     if dropped:
         lines += ["", "Dropped, below the threshold (their units keep their defaults): "
                       + ", ".join(f"{s.name} {s.busy_ms:.1f}" for s in dropped)]
-    if result.other_ms:
-        other = {}
-        for kernel, ms in result.other_ms.items():
-            other[short_kernel_name(kernel)] = other.get(short_kernel_name(kernel), 0) + ms
-        top = [f"{k} {v:.1f}" for k, v in sorted(other.items(), key=lambda kv: -kv[1])[:6] if v >= 0.05]
-        if top:
-            lines += ["", f"Kernels that are not units (busy ms per event): {', '.join(top)}"]
     return "\n".join(lines)
 
 
@@ -407,8 +349,7 @@ def profile_views(backend, parameter_file):
     return backend.trace_views(), backend.trace_file
 
 
-def find_and_write(views, header_text, template_dir, spaces_out, sources, threshold=DEFAULT_THRESHOLD,
-                   min_overlap=DEFAULT_MIN_OVERLAP, min_shared_us=DEFAULT_MIN_SHARED_US):
+def find_and_write(views, header_text, template_dir, spaces_out, sources, threshold=DEFAULT_THRESHOLD):
     """Find the steps of the trace `views` (units from `header_text`, the base header of the traced run), write their
     tune spaces to `spaces_out` and print the result. Returns {step: path}. Raises ValueError (nothing written) if
     `spaces_out` holds other tune spaces or the trace has no unit."""
@@ -419,16 +360,11 @@ def find_and_write(views, header_text, template_dir, spaces_out, sources, thresh
         raise ValueError("No kernel of the base header in the trace: nothing to group.")
     templates, template_notes = load_templates(template_dir)
     forbidden = spaces.do_not_tune()
-    result = find_steps(events, threshold, min_overlap,
-                        anchors=load_mapping(os.path.join(template_dir, NAMES_FILE)),
-                        par_units=load_mapping(os.path.join(template_dir, PAR_FILE)), min_shared_us=min_shared_us,
-                        forbidden=forbidden)
+    result = find_steps(events, threshold, anchors=load_mapping(os.path.join(template_dir, NAMES_FILE)),
+                        par_units=load_mapping(os.path.join(template_dir, PAR_FILE)), forbidden=forbidden)
     result.notes[:0] = template_notes
-    written = write_steps(spaces_out, result, templates, sources, threshold, min_overlap, previous, min_shared_us,
-                          forbidden)
+    written = write_steps(spaces_out, result, templates, sources, threshold, previous, forbidden)
     print(format_result(result, threshold))
-    for line in membership_changes(previous, result.steps):
-        print(f"[INFO] Compared with the previous steps of {spaces_out}: {line}")
     for note in result.notes:
         print(f"[NOTE] {note}")
     print(f"\n[INFO] {len(written)} tune spaces written to {spaces_out} (report: {REPORT_FILE}).")
@@ -441,7 +377,7 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Find the tuning steps from a kernel trace of ca: kernels running at "
                                                  "the same time are tuned together, the others separately.")
     parser.add_argument("--trace", nargs="+", default=None,
-                        help="Existing trace(s) written by the tuner (times_raw.csv of rocprofv3/rocprofv2, times_raw.jsonl of "
+                        help="Existing trace(s) written by the tuner (times_raw.csv of rocprofv3, times_raw.jsonl of "
                              "nsys) instead of profiling ca. Needs --parameter-file: the base header of that run.")
     parser.add_argument("--output", default="o2gpu_steps",
                         help="Directory for the trace, logs and base header of the profiling run (default: ./o2gpu_steps)")
@@ -450,12 +386,6 @@ def parse_args(argv=None):
                              "o2gpu-tune --tune-spaces")
     parser.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD,
                         help="Drop steps whose busy time is below this fraction of the GPU busy time of an event (default 0.01)")
-    parser.add_argument("--min-overlap", type=float, default=DEFAULT_MIN_OVERLAP,
-                        help="Two launches run at the same time when they overlap for more than this fraction of the "
-                             "shorter one (default 0.01)")
-    parser.add_argument("--min-shared-us", type=float, default=DEFAULT_MIN_SHARED_US,
-                        help="... and for more than this many microseconds (default 1): kernels that run one after the "
-                             "other can overlap by less in the trace")
     parser.add_argument("--templates", default=None,
                         help="Tune-space directory giving the entry of each unit, the step names (_step_names.yaml) and "
                              f"the PAR attachments (_par_kernels.yaml) (default: ${config.TUNE_SPACE_DIR_VAR}, else the bundled ones)")
@@ -470,14 +400,12 @@ def main(argv=None):
     spaces_out = os.path.realpath(args.spaces_out or os.path.join(output_dir, "tune_spaces"))
     template_dir = config.tune_space_dir(args.templates)
     try:
-        if not 0 <= args.threshold < 1 or not 0 <= args.min_overlap < 1:
-            raise ValueError("--threshold and --min-overlap are fractions in [0, 1)")
-        if args.min_shared_us < 0:
-            raise ValueError("--min-shared-us must not be negative")
+        if not 0 <= args.threshold < 1:
+            raise ValueError("--threshold is a fraction in [0, 1)")
         check_output_dir(spaces_out)
         if args.trace:
             parameter_file = config.parameter_file(args.parameter_file)
-            if not parameter_file or parameter_file == "bundled" or not os.path.isfile(parameter_file):
+            if not parameter_file or not os.path.isfile(parameter_file):
                 raise ValueError("--trace needs --parameter-file <base header of the traced run> (e.g. <run>/baseParams.h)")
             sources = [os.path.realpath(t) for t in args.trace]
             views = [v for t in sources for v in traces.split_events(traces.read_trace(t))]
@@ -487,8 +415,7 @@ def main(argv=None):
             sources = [trace]
         with open(parameter_file, errors="replace") as f:
             header_text = f.read()
-        find_and_write(views, header_text, template_dir, spaces_out, sources, args.threshold, args.min_overlap,
-                       args.min_shared_us)
+        find_and_write(views, header_text, template_dir, spaces_out, sources, args.threshold)
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as e:
         print(f"[ERROR] {e}")
         return 1

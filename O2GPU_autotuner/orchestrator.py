@@ -8,7 +8,6 @@ from O2GPU_autotuner import config
 class Orchestrator:
     def __init__(self, workdir, steps, backend, header_file):
         self.workdir = workdir
-        self.stepTuners = steps
         self.backend = backend
         self.steps = list(steps.values())
         self.timings = {s.name: None for s in self.steps}

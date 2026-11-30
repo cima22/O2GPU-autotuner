@@ -19,14 +19,11 @@ from collections import Counter
 
 import yaml
 
-from O2GPU_autotuner import config, environment, spaces
+from O2GPU_autotuner import config, spaces
 
 PRINT_MARKER = "RTC Launch Bounds:"
 PRINT_OPTION = ["--RTCTECHprintLaunchBounds", "2"]
 CSV_IN_O2 = os.path.join("GPU", "GPUTracking", "Definitions", "Parameters", "GPUParameters.csv")
-DEFAULTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "defaults")
-BUNDLED = "bundled"   # --parameter-file value selecting the bundled header of the detected vendor
-AMD_MARKER = "GPUCA_PAR_AMD_EUS_PER_CU"   # defined by AMD headers only; ca aborts on AMD GPUs without it
 GROUPS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tune_spaces", "_kernel_groups.yaml")
 HEADER_NAME = "baseParams.h"
 
@@ -318,26 +315,6 @@ def rewrite_header(text, kernels_config):
 
 # --------------------------------------------------------------------------- the header of a run
 
-def bundled_parameter_file(vendor):
-    return os.path.join(DEFAULTS_DIR, "defaultParamsAMD.h" if vendor == "amd" else "defaultParamsNVIDIA.h")
-
-
-def resolve_parameter_file(explicit, vendor):
-    """The header given with --parameter-file / TUNER_PARAMETER_FILE ("bundled": the bundled one of `vendor`).
-    Raises ValueError if the file is missing or is an NVIDIA header used on an AMD GPU."""
-    path = bundled_parameter_file(vendor) if explicit == BUNDLED else os.path.realpath(explicit)
-    if not os.path.isfile(path):
-        raise ValueError(f"Parameter file not found: {path}")
-    with open(path, errors="replace") as f:
-        is_amd = AMD_MARKER in f.read()
-    if vendor == "amd" and not is_amd:
-        raise ValueError(f"{path} does not define {AMD_MARKER}, so it is not a parameter header for AMD GPUs "
-                         f"(ca aborts with it). Use an AMD header, e.g. {bundled_parameter_file('amd')}.")
-    if vendor == "nvidia" and is_amd:
-        print(f"[WARN] {path} defines {AMD_MARKER}: it looks like a parameter header for AMD GPUs, but the GPU is NVIDIA.")
-    return path
-
-
 def generate_base_header(backend, output_dir, o2_dir):
     """Write <output_dir>/baseParams.h from the defaults of this ca build on this GPU, with the links between
     parameters restored (see base_header). Returns its path. Raises ValueError if that is not possible."""
@@ -350,12 +327,12 @@ def generate_base_header(backend, output_dir, o2_dir):
     except ValueError as e:
         tail = "".join("\n    " + line for line in output.strip().splitlines()[-5:])
         raise ValueError(f"{e}. Last lines of its output (all of it in {log}):{tail}\n"
-                         f"To use a header instead: --parameter-file <header>, or --parameter-file {BUNDLED}.") from e
+                         "To use a header instead: --parameter-file <header>.") from e
     csv_path = os.path.join(o2_dir, CSV_IN_O2) if o2_dir else None
     if not csv_path or not os.path.isfile(csv_path):
         raise ValueError(f"GPUParameters.csv of the O2 checkout not found ({csv_path or 'O2 checkout unknown'}). It is "
                          "needed to restore the links between parameters (e.g. the StreamCompaction kernels follow "
-                         f"PAR_CF_SCAN_WORKGROUP_SIZE). Set ${environment.O2_DIR_VAR}, or pass --parameter-file.")
+                         f"PAR_CF_SCAN_WORKGROUP_SIZE). It is found from the CMake cache of the build; else pass --parameter-file.")
     links = merge_links(csv_links(csv_path), load_groups())
     text, link_notes = build_header(defines, links)
     for note in notes + link_notes:

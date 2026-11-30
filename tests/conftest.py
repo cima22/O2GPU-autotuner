@@ -9,13 +9,21 @@ import optuna
 import pandas as pd
 import pytest
 
+from O2GPU_autotuner import base_header
 from O2GPU_autotuner.traces import LAST_KERNEL, TRACE_COLUMNS
 
 optuna.logging.set_verbosity(optuna.logging.ERROR)
 
 REPO = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
-DEFAULT_HEADERS = sorted((REPO / "O2GPU_autotuner" / "defaults").glob("*.h"))
+
+
+def generated_header():
+    """The base header o2gpu-tune generates from the real MI50 `ca` printout and the GPUParameters.csv excerpt."""
+    printed = (FIXTURES / "amd" / "ca_print_launch_bounds.txt").read_text()
+    defines, _ = base_header.waves_to_min_blocks(base_header.parse_printed_defines(printed))
+    links = base_header.merge_links(base_header.csv_links(FIXTURES / "GPUParameters_excerpt.csv"), base_header.load_groups())
+    return base_header.build_header(defines, links)[0]
 
 
 class FakeBackend:
@@ -90,8 +98,7 @@ def _isolate_tuner_environment(request, monkeypatch):
     they are read when a setting is resolved (config.py), not at import. The GPU tests need them, so they are exempt."""
     if request.node.get_closest_marker("gpu"):
         return
-    for var in ("TUNER_ENV_SETUP", "TUNER_O2_DIR", "TUNER_WORKDIR", "TUNER_DATASET", "TUNER_PARAMETER_FILE",
-                "TUNER_GPU", "TUNE_SPACE_DIR", "OUTPUT_DIR"):
+    for var in ("TUNER_ENV_SETUP", "TUNER_WORKDIR", "TUNER_DATASET", "TUNER_PARAMETER_FILE", "TUNER_GPU", "TUNE_SPACE_DIR", "OUTPUT_DIR"):
         monkeypatch.delenv(var, raising=False)
 
 

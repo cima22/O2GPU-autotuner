@@ -49,14 +49,16 @@ VENDORS = {
 }
 
 
-def profiler_command(vendor, env, output_folder):
-    """(profiler, its options before the ca command) writing the kernel trace to `output_folder`. On AMD rocprofv3
-    (ROCm >= 7 has no rocprofv2), else rocprofv2."""
+def which(program, env=None):
+    """shutil.which, but searching the PATH of `env` (the environment the program will run in)."""
+    return shutil.which(program, path=(env or os.environ).get("PATH"))
+
+
+def profiler_command(vendor, output_folder):
+    """(profiler, its options before the ca command) writing the kernel trace to `output_folder`."""
     if vendor == "nvidia":
         return "nsys", ["profile", "-o", os.path.join(output_folder, "report.nsys-rep"), "--force-overwrite", "true"]
-    if gpu_info.which("rocprofv3", env) or not gpu_info.which("rocprofv2", env):
-        return "rocprofv3", ["--kernel-trace", "--output-format", "csv", "-d", output_folder, "-o", "times_raw", "--"]
-    return "rocprofv2", ["--hip-activity", "-o", "times_raw", "-d", output_folder]
+    return "rocprofv3", ["--kernel-trace", "--output-format", "csv", "-d", output_folder, "-o", "times_raw", "--"]
 
 
 def run_and_log(cmd, global_log_path, run_log_path=None, timeout=None, env=None, cwd=None):
@@ -110,7 +112,7 @@ class BenchmarkBackend:
         self.num_events = num_events
         self.dataset = dataset
         self.vRAM = GPU_MEMORY
-        self.backend = backend if backend != "auto" else gpu_info.detect_vendor(self.env)
+        self.backend = backend if backend != "auto" else gpu_info.detect_vendor()
         if self.backend not in VENDORS:
             raise RuntimeError(f"Unknown GPU backend {self.backend!r}: could not detect the GPU vendor (see the warnings above). "
                                "Pass --backend amd or --backend nvidia to set it explicitly.")
@@ -118,8 +120,8 @@ class BenchmarkBackend:
         self.vendor = VENDORS[self.backend]
         self.gpu_lang = self.vendor.lang
         self.trace_file = os.path.join(self.output_folder, self.vendor.trace_file)
-        self.profiler, self.profiler_options = profiler_command(self.backend, self.env, self.output_folder)
-        if not gpu_info.which(self.profiler, self.env):
+        self.profiler, self.profiler_options = profiler_command(self.backend, self.output_folder)
+        if not which(self.profiler, self.env):
             print(f"[WARN] {self.profiler} not found in the environment of ca: profiled runs will fail.")
 
     def detectFailingKernels(self, log_file):
@@ -201,13 +203,6 @@ class BenchmarkBackend:
             if written is None:
                 raise RuntimeError(f"rocprofv3 wrote no kernel trace (*kernel_trace.csv) below {self.output_folder}")
             os.replace(written, self.trace_file)
-        elif self.profiler == "rocprofv2":
-            api_trace = os.path.join(self.output_folder, "hip_api_trace_times_raw.csv")
-            if os.path.isfile(api_trace):
-                os.remove(api_trace)
-            hcc_ops_file = os.path.join(self.output_folder, "hcc_ops_trace_times_raw.csv")
-            if os.path.isfile(hcc_ops_file):
-                os.rename(hcc_ops_file, self.trace_file)
         else:   # nsys
             report_file = os.path.join(self.output_folder, "report.nsys-rep")
             if os.path.isfile(report_file):
@@ -297,16 +292,14 @@ def add_run_options(parser):
                         help=f"GPU device index used by ca (--gpuDevice) and the device queries (default: ${config.GPU_VAR}, "
                              "else ca's automatic choice). Runs on different GPUs can share a build: give each its own --output.")
     parser.add_argument("--parameter-file", default=None,
-                        help=f"Base header: the defaults, and the links between kernels and parameters. '{base_header.BUNDLED}' "
-                             "for O2GPU_autotuner/defaults/defaultParams{AMD,NVIDIA}.h of the detected GPU vendor. "
+                        help="Base header: the defaults, and the links between kernels and parameters. "
                              f"Default: ${config.PARAMETER_FILE_VAR}, else generated from the defaults of ca "
                              f"(--RTCTECHprintLaunchBounds) into <output>/{base_header.HEADER_NAME}.")
     parser.add_argument("--env-setup", default=None,
                         help="Shell snippet preparing the environment for ca/root/profilers, e.g. "
                              "'cd ~/alice && source O2/GPU/GPUTracking/Standalone/cmake/prepare.sh', or 'none'. "
-                             f"Default: ${environment.ENV_VAR}, else prepare.sh of ${environment.O2_DIR_VAR}, "
-                             "else of the O2 checkout recorded in the CMake cache of the build in the workdir, "
-                             "else the current environment.")
+                             f"Default: ${environment.ENV_VAR}, else prepare.sh of the O2 checkout recorded in the CMake "
+                             "cache of the build in the workdir, else the current environment.")
 
 
 def prepare_run(args, output_dir):
@@ -324,7 +317,9 @@ def prepare_run(args, output_dir):
     o2_dir = environment.find_o2_dir(workdir)
     o2_checks.warn_about_bugs(workdir, o2_dir, backend.backend)
     if explicit_parameter_file:
-        parameter_file = base_header.resolve_parameter_file(explicit_parameter_file, backend.backend)
+        if not os.path.isfile(explicit_parameter_file):
+            raise ValueError(f"Parameter file not found: {explicit_parameter_file}")
+        parameter_file = explicit_parameter_file
     else:
         parameter_file = base_header.generate_base_header(backend, output_dir, o2_dir)
     return backend, parameter_file, env_setup

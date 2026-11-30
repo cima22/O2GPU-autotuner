@@ -2,10 +2,10 @@
 
     O2GPU_SMOKE_DATASET=<dataset>   dataset name passed to `ca -e`
     TUNER_WORKDIR=<dir>             directory containing the `ca` executable
-    TUNER_ENV_SETUP=<snippet>       optional environment for ca/root (default: derived from the
-                                    CMake cache of the build in TUNER_WORKDIR, or TUNER_O2_DIR)
-                                    (run pytest from a clean shell, without sourcing prepare.sh)
-    TUNER_PARAMETER_FILE=<header>   optional, defaults to the bundled header of the detected vendor
+    TUNER_PARAMETER_FILE=<header>   optional, default: generated from the defaults of ca
+
+The environment of ca/root is derived from the CMake cache of the build, as in o2gpu-tune (run pytest from a clean
+shell, without sourcing prepare.sh).
 
 Runs a 2-trial tuning on 1 event and validates it with 2 interleaved rounds.
 Takes a few minutes; run before tagging a release, never in CI.

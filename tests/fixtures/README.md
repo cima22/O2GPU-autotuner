@@ -2,7 +2,7 @@
 
 | File | Provenance |
 |---|---|
-| `amd/times_raw_3events.csv` | **Real** rocprofv2 `hcc_ops` trace (MI100, Pb-Pb, 3 events), trimmed with `tools/make_fixtures.py amd ... --events 3 --per-kernel 3`. |
+| `amd/times_raw_3events.csv` | **Real** kernel trace (MI100, Pb-Pb, 3 events), trimmed with `tools/make_fixtures.py amd ... --events 3 --per-kernel 3`. Captured with rocprofv2 and converted to the `rocprofv3 --kernel-trace` CSV layout: same kernels and timestamps, the other columns zero. |
 | `amd/rtc_error.log` | **Real** HIP RTC failure log (MI100) with two kernels exceeding local memory. Paths/IPs scrubbed. |
 | `amd/ca_sync_output.txt` | **Real** `ca --sync` stdout excerpt with three `Total Wall Time` lines. Paths/IPs scrubbed. |
 | `amd/ca_print_launch_bounds.txt` | **Real** `ca --RTCTECHprintLaunchBounds` output (MI50, gfx906): the defaults the base header is generated from. Paths/IPs scrubbed. |

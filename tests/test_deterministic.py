@@ -56,7 +56,7 @@ def test_missing_tracks_line_is_an_error():
 
 @pytest.mark.parametrize("text, match", [
     ("WARNING, deterministicGPUReconstruction needs GPUCA_DETERMINISTIC_MODE for being fully deterministic", "not compiled"),
-    ("Invalid argument: --PROCdebugDumpFinal\n", "deterministic-counts-only"),
+    ("Invalid argument: --PROCdebugDumpFinal\n", "newer O2"),
     ("Starting HIP RTC Compilation\n", "did not report"),
 ])
 def test_mode_problems(text, match):
@@ -84,12 +84,6 @@ def test_run_checks_runs_defaults_twice_then_the_tuned_parameters(tmp_path):
     assert dumps == ["d.par", "d.par", "o.par"]
     assert all("--PROCdeterministicGPUReconstruction" in c and "--PROCdebugDumpChecksum" in c for c in backend.commands)
     assert (tmp_path / "deterministic_optimized.log").exists()
-
-
-def test_counts_only_leaves_out_the_dump_options(tmp_path):
-    backend = FakeDetBackend([output()] * 3)
-    det.run_checks(backend, {"default": "d.par", "optimized": "o.par"}, str(tmp_path), counts_only=True)
-    assert not any("--PROCdebugDumpFinal" in c for c in backend.commands)
 
 
 def test_build_without_deterministic_mode_stops_after_the_first_run(tmp_path):

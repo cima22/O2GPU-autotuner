@@ -1,6 +1,5 @@
 import pytest
 
-from O2GPU_autotuner.base_header import AMD_MARKER, BUNDLED, bundled_parameter_file, resolve_parameter_file
 from O2GPU_autotuner.config import check_dataset
 from O2GPU_autotuner.tune import parse_time_budget, resolve_trials, step_defaults
 
@@ -54,39 +53,6 @@ def test_resolve_trials_startup_at_least_one(trials):
     assert startup == 1
     _, startup = resolve_trials(trials, 99, _no_estimate)
     assert startup == 1
-
-
-# ---------------------------------------------------------------- parameter file
-
-@pytest.mark.parametrize("vendor, name", [("amd", "defaultParamsAMD.h"), ("nvidia", "defaultParamsNVIDIA.h")])
-def test_bundled_parameter_file_follows_vendor(vendor, name):
-    path = resolve_parameter_file(BUNDLED, vendor)
-    assert path == bundled_parameter_file(vendor) and path.endswith(name)
-
-
-def test_bundled_headers_carry_the_vendor_marker():
-    assert AMD_MARKER in open(bundled_parameter_file("amd")).read()
-    assert AMD_MARKER not in open(bundled_parameter_file("nvidia")).read()
-
-
-def test_nvidia_header_on_amd_is_rejected():
-    # Regression: the NVIDIA header was the default on every GPU; ca aborted on the AMD EPNs
-    # ("AMD_EUS_PER_CU not set ..."), every RTC failed and the whole tuning was wasted.
-    with pytest.raises(ValueError, match=AMD_MARKER):
-        resolve_parameter_file(bundled_parameter_file("nvidia"), "amd")
-
-
-def test_amd_header_on_nvidia_warns(capsys):
-    assert resolve_parameter_file(bundled_parameter_file("amd"), "nvidia") == bundled_parameter_file("amd")
-    assert "looks like a parameter header for AMD" in capsys.readouterr().out
-
-
-def test_explicit_parameter_file(tmp_path):
-    header = tmp_path / "mine.h"
-    header.write_text(f"#define {AMD_MARKER} 4\n")
-    assert resolve_parameter_file(str(header), "amd") == str(header)
-    with pytest.raises(ValueError, match="not found"):
-        resolve_parameter_file(str(tmp_path / "missing.h"), "amd")
 
 
 # ---------------------------------------------------------------- dataset

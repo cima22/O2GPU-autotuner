@@ -197,16 +197,8 @@ def test_rocprofv3_without_trace_is_an_error(tmp_path):
         backend._postprocess_profiler_output()
 
 
-@pytest.mark.parametrize("tools, expected", [(["rocprofv3", "rocprofv2"], "rocprofv3"), (["rocprofv2"], "rocprofv2"),
-                                             (["rocprofv3"], "rocprofv3"), ([], "rocprofv3")])
-def test_amd_profiler_choice(tmp_path, monkeypatch, tools, expected):
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    for t in tools:
-        (bin_dir / t).write_text("#!/bin/sh\nexit 0\n")
-        (bin_dir / t).chmod(0o755)
+def test_amd_profiler_is_rocprofv3(tmp_path, monkeypatch):
     monkeypatch.setattr(gpu, "device_limits", lambda *a, **k: (64, {}))
-    backend = BenchmarkBackend(str(tmp_path / "out"), backend="amd", env={"PATH": str(bin_dir)}, ca_dir=str(tmp_path))
-    assert backend.profiler == expected
-    if expected == "rocprofv3":
-        assert backend.profiler_options[-1] == "--" and "--kernel-trace" in backend.profiler_options
+    backend = BenchmarkBackend(str(tmp_path / "out"), backend="amd", env={"PATH": str(tmp_path)}, ca_dir=str(tmp_path))
+    assert backend.profiler == "rocprofv3"
+    assert backend.profiler_options[-1] == "--" and "--kernel-trace" in backend.profiler_options

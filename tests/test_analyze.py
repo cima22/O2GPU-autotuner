@@ -49,7 +49,7 @@ def make_workdir(studies):
         (workdir / "run_config.yaml").write_text(yaml.safe_dump({
             "output": str(workdir), "dataset": "ds", "nEvents": 2, "trials": 6, "startup": 2,
             "time_budget": "30m", "parameter_file": str(tmp_path / "hdr.h"), "backend": "nvidia",
-            "workdir": str(tmp_path), "gpu": None,
+            "workdir": str(tmp_path), "gpu": None, "env_setup": "none", "tune_spaces": str(tmp_path / "spaces"),
         }))
         (tmp_path / "hdr.h").write_text("")
         return workdir, best
@@ -238,16 +238,6 @@ def test_main_passes_runs_to_backend(make_workdir, tmp_path, monkeypatch, argv, 
 
 
 # ---------------------------------------------------------------- environment for ca/root
-
-def test_resolve_env_setup_precedence():
-    assert analyze.resolve_env_setup("from-cli", {"env_setup": "from-run-config"}) == "from-cli"
-    assert analyze.resolve_env_setup(None, {"env_setup": "from-run-config"}) == "from-run-config"
-    # tuning inherited its environment: analyze must do the same, not derive one
-    assert analyze.resolve_env_setup(None, {"env_setup": "none"}) == "none"
-    assert analyze.resolve_env_setup(None, {"env_setup": None}) == "none"
-    # run_config.yaml from before env_setup was recorded: automatic choice (None)
-    assert analyze.resolve_env_setup(None, {}) is None
-
 
 def test_main_passes_tuning_environment_to_backend(make_workdir, tmp_path, monkeypatch):
     workdir, _ = make_workdir(tmp_path)

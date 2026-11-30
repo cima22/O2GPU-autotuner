@@ -1,10 +1,9 @@
 """The automatic step finder (o2gpu-steps): units from the header, grouping by real overlap, threshold, names,
 generated tune spaces."""
 
-import optuna
 import pytest
 import yaml
-from conftest import FIXTURES, FakeBackend, event_rows, make_trace
+from conftest import FIXTURES, FakeBackend, event_rows, generated_header, make_trace
 
 from O2GPU_autotuner import base_header as bh
 from O2GPU_autotuner import config, tune
@@ -127,28 +126,9 @@ def test_threshold_drops_small_steps():
     assert kept == {"A": True, "D": False, "E": True}
 
 
-def test_overlap_in_few_events_is_reported():
-    result = sf.find_steps(events_of([("A", 0, 10), ("B", 5, 15)], [("A", 0, 10), ("B", 10, 20)], [("A", 0, 10), ("B", 10, 20)]))
-    assert len(result.steps) == 1
-    assert any("1 of 3 events" in n for n in result.notes)
-
-
-def test_overlap_in_few_events_is_not_reported_when_others_join_the_step_anyway():
-    # B and C overlap in every event; A overlaps B in every event and C in the first one only.
-    events = events_of([("A", 0, 14), ("B", 5, 15), ("C", 12, 20)], [("A", 0, 10), ("B", 5, 15), ("C", 12, 20)],
-                       [("A", 0, 10), ("B", 5, 15), ("C", 12, 20)])
-    result = sf.find_steps(events)
-    assert len(result.steps) == 1 and not any("fewer than half" in n for n in result.notes)
-
-
 def test_events_without_units_are_ignored():
     views = split_events(make_trace(event_rows(0, [("A", 0, 10)]) + [("krnl_GPUTPCZSLink", 10**10, 10**10 + 5 * MS)]))
     assert len(views) == 2 and len(sf.collect_events(views, UNITS)) == 1
-
-
-def test_kernels_that_are_not_units_are_listed():
-    result = sf.find_steps(events_of([("A", 0, 10), ("ZSLink", 10, 14)]))
-    assert result.other_ms["krnl_GPUTPCZSLink"] == 4.0
 
 
 # ---------------------------------------------------------------- names
@@ -204,7 +184,7 @@ def test_forbidden_par_is_not_attached():
 def test_forbidden_unit_is_left_out_of_the_space_and_an_empty_step_is_not_written(tmp_path):
     result = sf.find_steps(events_of([("A", 0, 10), ("C", 5, 15), ("E", 20, 30)]))
     forbidden = {"C": "why", "E": "why"}
-    written = sf.write_steps(str(tmp_path), result, {}, ["trace"], 0.01, 0.01, forbidden=forbidden)
+    written = sf.write_steps(str(tmp_path), result, {}, ["trace"], 0.01, forbidden=forbidden)
     spaces = {name: yaml.safe_load(open(path)) for name, path in written.items()}
     assert list(spaces) == ["A_plus1"] and list(spaces["A_plus1"]) == ["A"]
     assert any("Step E has nothing to tune" in n for n in result.notes)
@@ -215,7 +195,7 @@ def test_kernels_without_a_template_entry_are_listed(tmp_path):
     # A kernel with constraints (e.g. a fixed block size) needs a template entry: show which ones have none.
     result = sf.find_steps(events_of([("A", 0, 10), ("C", 5, 15), ("E", 20, 30)]))
     templates = {"A": {"block_size": {"type": "values", "values": [64, 128]}}}
-    sf.write_steps(str(tmp_path), result, templates, ["trace"], 0.01, 0.01)
+    sf.write_steps(str(tmp_path), result, templates, ["trace"], 0.01)
     notes = [n for n in result.notes if "default block-size range" in n]
     assert notes == ["Step A_plus1: no template entry for C, so the default block-size range is used. Add an entry "
                      "to a template tune space if a kernel needs constraints.",
@@ -245,7 +225,7 @@ def test_bundled_templates_cover_the_tuned_entries():
 
 
 def write(tmp_path, result, previous=None, templates=TEMPLATES):
-    return sf.write_steps(str(tmp_path / "spaces"), result, templates, ["trace.csv"], 0.01, 0.01, previous)
+    return sf.write_steps(str(tmp_path / "spaces"), result, templates, ["trace.csv"], 0.01, previous)
 
 
 def test_write_steps(tmp_path):
@@ -267,14 +247,6 @@ def test_rewriting_replaces_the_previous_steps(tmp_path):
     result = sf.find_steps(events_of([("A", 0, 10), ("D", 5, 40)]))       # now A and D overlap
     write(tmp_path, result, previous)
     assert tune_spaces.discover_steps(out) == ["A_plus1"]
-    assert sf.membership_changes(previous, result.steps) == [
-        "step A is no longer generated", "new step A_plus1", "step D is no longer generated"]
-
-
-def test_membership_change_of_a_named_step(tmp_path):
-    previous = {"steps": [{"name": "x", "kept": True, "units": {"A": 1}, "pars": []}]}
-    result = sf.find_steps(events_of([("A", 0, 10), ("B", 5, 15)]), anchors={"x": "A"})
-    assert sf.membership_changes(previous, result.steps) == ["step x changed: added B"]
 
 
 def test_output_dir_with_hand_written_spaces_is_refused(tmp_path):
@@ -286,10 +258,8 @@ def test_output_dir_with_hand_written_spaces_is_refused(tmp_path):
 # ---------------------------------------------------------------- command line, real traces
 
 def fixture_header(tmp_path):
-    defines, _ = bh.waves_to_min_blocks(bh.parse_printed_defines((FIXTURES / "amd" / "ca_print_launch_bounds.txt").read_text()))
-    text, _ = bh.build_header(defines, bh.merge_links(bh.csv_links(FIXTURES / "GPUParameters_excerpt.csv"), bh.load_groups()))
     path = tmp_path / "baseParams.h"
-    path.write_text(text)
+    path.write_text(generated_header())
     return path
 
 
@@ -334,13 +304,6 @@ def test_study_of_another_tune_space_is_refused(tmp_path):
     StepTuner("x", space, FakeBackend(), str(tmp_path), startup=1)        # same space: continued
     with pytest.raises(ValueError, match="another tune space.*differing entries: B"):
         StepTuner("x", dict(space, B=space["A"]), FakeBackend(), str(tmp_path), startup=1)
-
-
-def test_study_without_recorded_space_is_continued(tmp_path):
-    study = optuna.create_study(study_name="x", storage=f"sqlite:///{tmp_path}/x.db")
-    study.add_trial(optuna.trial.create_trial(params={}, distributions={}, value=1.0))
-    tuner = StepTuner("x", {"A": {}}, FakeBackend(), str(tmp_path), startup=1)
-    assert "tune_space" not in tuner.study.user_attrs and len(tuner.study.trials) == 1
 
 
 # ---------------------------------------------------------------- automatic steps in o2gpu-tune

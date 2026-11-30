@@ -22,17 +22,11 @@ def _finalize_trace(df):
 
 
 def parse_amd_trace(path):
-    """AMD kernel trace (CSV) -> normalized kernel table: rocprofv3 --kernel-trace (Kernel_Name, Start_Timestamp,
-    End_Timestamp) or rocprofv2 --hip-activity hcc_ops (Operation, Kernel_Name, Start_Timestamp, Stop_Timestamp)."""
+    """`rocprofv3 --kernel-trace` CSV (Kind, Kernel_Name, Start_Timestamp, End_Timestamp, ...) -> normalized kernel
+    table."""
     stats = pd.read_csv(path)
-    if "Operation" in stats.columns:                        # rocprofv2: copies and kernels
-        stats = stats[stats["Operation"] == "KernelExecution"]
-        stats = stats.rename(columns={"Start_Timestamp": "StartNs", "Stop_Timestamp": "EndNs"})
-    else:                                                   # rocprofv3: kernel dispatches only
-        if "Kind" in stats.columns:
-            stats = stats[stats["Kind"] == "KERNEL_DISPATCH"]
-        stats = stats.rename(columns={"Start_Timestamp": "StartNs", "End_Timestamp": "EndNs"})
-    return _finalize_trace(stats)
+    stats = stats[stats["Kind"] == "KERNEL_DISPATCH"]
+    return _finalize_trace(stats.rename(columns={"Start_Timestamp": "StartNs", "End_Timestamp": "EndNs"}))
 
 
 def parse_nvidia_trace(path):
@@ -63,12 +57,12 @@ def parse_nvidia_trace(path):
 
 
 def read_trace(path):
-    """Kernel table of a trace written by the tuner's profiling: rocprofv3/rocprofv2 CSV (AMD) or nsys JSON lines (NVIDIA)."""
+    """Kernel table of a trace written by the tuner's profiling: rocprofv3 CSV (AMD) or nsys JSON lines (NVIDIA)."""
     if path.endswith(".csv"):
         return parse_amd_trace(path)
     if path.endswith(".jsonl"):
         return parse_nvidia_trace(path)
-    raise ValueError(f"Unknown trace format: {path} (expected the tuner's times_raw.csv from rocprofv3/rocprofv2 or "
+    raise ValueError(f"Unknown trace format: {path} (expected the tuner's times_raw.csv from rocprofv3 or "
                      "times_raw.jsonl from nsys)")
 
 

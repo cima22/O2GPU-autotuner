@@ -1,5 +1,5 @@
 import pytest
-from conftest import DEFAULT_HEADERS
+from conftest import generated_header
 
 from O2GPU_autotuner.base_header import rewrite_header
 
@@ -10,13 +10,9 @@ def changed_lines(before, after):
     return [(x, y) for x, y in zip(a, b) if x != y]
 
 
-@pytest.fixture(params=DEFAULT_HEADERS, ids=lambda p: p.name)
-def header(request):
-    return request.param.read_text()
-
-
-def test_default_headers_present():
-    assert {p.name for p in DEFAULT_HEADERS} >= {"defaultParamsNVIDIA.h", "defaultParamsAMD.h"}
+@pytest.fixture
+def header():
+    return generated_header()
 
 
 def test_empty_config_is_identity(header):
@@ -92,12 +88,12 @@ def test_full_step_config_touches_only_its_lines(header):
     config = {
         "TrackletConstructor": {"block_size": 128, "blocks_per_sm": 4},
         "TrackletSelector": {"block_size": 256, "blocks_per_sm": 0},
-        "PAR_NEIGHBOURS_FINDER_UNROLL_SHARED": 0,
+        "PAR_NEIGHBOURS_FINDER_UNROLL_SHARED": 1,
     }
     changes = changed_lines(header, rewrite_header(header, config))
     assert {new for _, new in changes} == {
         "#define GPUCA_LB_GPUTPCTrackletConstructor 128, 4",
         "#define GPUCA_LB_GPUTPCTrackletSelector 256",
-        "#define GPUCA_PAR_NEIGHBOURS_FINDER_UNROLL_SHARED 0",
+        "#define GPUCA_PAR_NEIGHBOURS_FINDER_UNROLL_SHARED 1",
     }
 

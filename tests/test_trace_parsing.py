@@ -38,12 +38,10 @@ def test_trace_invariants(path):
 
 # ---------------------------------------------------------------- AMD (real data)
 
-def test_amd_keeps_only_kernel_rows():
+def test_amd_reads_every_kernel_dispatch():
     with open(AMD_TRACE, newline="") as f:
         rows = list(csv.DictReader(f))
-    n_kernels = sum(r["Operation"] == "KernelExecution" for r in rows)
-    assert n_kernels < len(rows), "fixture should contain non-kernel rows to filter out"
-    assert len(parse_amd_trace(AMD_TRACE)) == n_kernels
+    assert len(parse_amd_trace(AMD_TRACE)) == sum(r["Kind"] == "KERNEL_DISPATCH" for r in rows) == len(rows)
 
 
 def test_amd_three_events():
@@ -53,10 +51,10 @@ def test_amd_three_events():
 def test_amd_durations_in_ms():
     df = parse_amd_trace(AMD_TRACE)
     with open(AMD_TRACE, newline="") as f:
-        first = next(r for r in csv.DictReader(f) if r["Operation"] == "KernelExecution")
+        first = next(csv.DictReader(f))
     row = df.sort_values("StartNs").iloc[0]
     assert row["Kernel_Name"] == first["Kernel_Name"]
-    assert row["DurationMs"] == pytest.approx((int(first["Stop_Timestamp"]) - int(first["Start_Timestamp"])) / 1e6)
+    assert row["DurationMs"] == pytest.approx((int(first["End_Timestamp"]) - int(first["Start_Timestamp"])) / 1e6)
 
 
 # ---------------------------------------------------------------- NVIDIA (synthetic nsys jsonlines)
@@ -88,35 +86,6 @@ def test_nvidia_empty_export(tmp_path):
     empty.write_text('{"table": "TARGET_INFO_GPU", "id": 0}\n')
     df = parse_nvidia_trace(empty)
     assert df.empty and list(df.columns) == TRACE_COLUMNS
-
-
-# ---------------------------------------------------------------- AMD rocprofv3 (ROCm >= 7: no rocprofv2)
-
-ROCPROFV3_COLUMNS = ["Guid", "Kind", "Agent_Id", "Queue_Id", "Stream_Id", "Thread_Id", "Dispatch_Id", "Kernel_Id",
-                     "Kernel_Name", "Correlation_Id", "Start_Timestamp", "End_Timestamp", "LDS_Block_Size",
-                     "Scratch_Size", "VGPR_Count", "Accum_VGPR_Count", "SGPR_Count", "Workgroup_Size_X",
-                     "Workgroup_Size_Y", "Workgroup_Size_Z", "Grid_Size_X", "Grid_Size_Y", "Grid_Size_Z"]
-
-
-def as_rocprofv3(src, dst):
-    """The kernels of a rocprofv2 hcc_ops trace in the layout of rocprofv3 --kernel-trace --output-format csv."""
-    with open(src, newline="") as f:
-        rows = [r for r in csv.DictReader(f) if r["Operation"] == "KernelExecution"]
-    with open(dst, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=ROCPROFV3_COLUMNS)
-        w.writeheader()
-        for i, r in enumerate(rows):
-            w.writerow({**{c: 0 for c in ROCPROFV3_COLUMNS}, "Kind": "KERNEL_DISPATCH", "Kernel_Name": r["Kernel_Name"],
-                        "Dispatch_Id": i, "Correlation_Id": r["Correlation_ID"],
-                        "Start_Timestamp": r["Start_Timestamp"], "End_Timestamp": r["Stop_Timestamp"]})
-    return dst
-
-
-def test_rocprofv3_trace_gives_the_same_table(tmp_path):
-    v3 = parse_amd_trace(as_rocprofv3(AMD_TRACE, tmp_path / "times_raw.csv"))
-    v2 = parse_amd_trace(AMD_TRACE)
-    assert v3.equals(v2)
-    assert len(split_events(v3)) == len(split_events(v2)) == 3
 
 
 def test_events_split_when_the_profiler_decorates_kernel_names(tmp_path):

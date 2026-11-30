@@ -4,7 +4,7 @@ import os
 import pytest
 import yaml
 
-from O2GPU_autotuner import backend, base_header, config, tune
+from O2GPU_autotuner import backend, config, tune
 from O2GPU_autotuner import step_finder as sf
 
 
@@ -32,7 +32,6 @@ def test_dataset_has_no_default(monkeypatch):
 def test_parameter_file(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     assert config.parameter_file() is None
-    assert config.parameter_file("bundled") == "bundled"
     assert config.parameter_file("h.h") == str(tmp_path / "h.h")
 
 
@@ -49,15 +48,17 @@ def test_gpu_invalid(value):
 
 def test_run_config_round_trip(tmp_path):
     run = config.RunConfig(output=str(tmp_path), dataset="ds", nEvents=3, trials=None, startup=None, time_budget="1h",
-                           parameter_file="/p.h", backend="amd", env_setup="none", workdir="/build", gpu=2)
+                           parameter_file="/p.h", backend="amd", env_setup="none", workdir="/build", gpu=2,
+                           tune_spaces="/spaces")
     run.save(str(tmp_path))
     loaded = config.load_run_config(str(tmp_path))
     assert loaded == yaml.safe_load((tmp_path / "run_config.yaml").read_text()) and loaded["gpu"] == 2
 
 
-def test_old_run_config_loads(tmp_path):
-    (tmp_path / "run_config.yaml").write_text(yaml.safe_dump({"output": "o", "dataset": "d", "backend": "amd", "obsolete": 1}))
-    assert config.load_run_config(str(tmp_path)) == {"output": "o", "dataset": "d", "backend": "amd"}
+def test_old_run_config_is_refused(tmp_path):
+    (tmp_path / "run_config.yaml").write_text(yaml.safe_dump({"output": "o", "dataset": "d", "backend": "amd"}))
+    with pytest.raises(ValueError, match="older o2gpu-tune"):
+        config.load_run_config(str(tmp_path))
     with pytest.raises(FileNotFoundError):
         config.load_run_config(str(tmp_path / "missing"))
 
@@ -83,11 +84,21 @@ def test_tune_and_steps_set_up_the_run_alike(tmp_path, monkeypatch):
             self.backend = "amd"
 
     monkeypatch.setattr(backend, "BenchmarkBackend", Fake)
+    header = tmp_path / "mine.h"
+    header.write_text("#define GPUCA_LB_GPUTPCX 64\n")
     options = ["--workdir", str(tmp_path), "--env-setup", "none", "--dataset", "ds", "--nEvents", "4", "--gpu", "1",
-               "--parameter-file", "bundled"]
+               "--parameter-file", str(header)]
     for args in (tune.parse_args(options), sf.parse_args(options)):
-        _, header, _ = backend.prepare_run(args, str(tmp_path / "out"))
-        assert header == base_header.bundled_parameter_file("amd")
+        assert backend.prepare_run(args, str(tmp_path / "out"))[1] == str(header)
     assert created[0] == created[1]
     assert {k: created[0][k] for k in ("ca_dir", "gpu", "dataset", "num_events")} == \
         {"ca_dir": os.path.realpath(tmp_path), "gpu": 1, "dataset": "ds", "num_events": 4}
+
+
+def test_missing_parameter_file_is_an_error(tmp_path, monkeypatch):
+    (tmp_path / "events" / "ds").mkdir(parents=True)
+    monkeypatch.setattr(backend, "BenchmarkBackend", lambda output, **kwargs: type("B", (), {"backend": "amd"})())
+    args = tune.parse_args(["--workdir", str(tmp_path), "--env-setup", "none", "--dataset", "ds",
+                            "--parameter-file", str(tmp_path / "missing.h")])
+    with pytest.raises(ValueError, match="not found"):
+        backend.prepare_run(args, str(tmp_path / "out"))

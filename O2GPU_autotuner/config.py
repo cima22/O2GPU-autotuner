@@ -69,12 +69,10 @@ def check_dataset(workdir, dataset):
 
 
 def parameter_file(cli_value=None):
-    """None: generate the base header from ca's defaults; "bundled": the bundled header; else a path, made absolute
-    relative to the current directory of the call."""
+    """None: generate the base header from ca's defaults; else a path, made absolute relative to the current
+    directory of the call."""
     value = setting(cli_value, PARAMETER_FILE_VAR)
-    if value and value != "bundled":
-        value = os.path.realpath(os.path.expanduser(value))
-    return value
+    return os.path.realpath(os.path.expanduser(value)) if value else None
 
 
 def gpu(cli_value=None):
@@ -102,10 +100,10 @@ class RunConfig:
     time_budget: str
     parameter_file: str
     backend: str
-    env_setup: Optional[str] = None   # shell snippet preparing the environment of ca/root (see environment.py)
-    workdir: Optional[str] = None     # directory of ca (missing in runs made before it was recorded)
-    gpu: Optional[int] = None
-    tune_spaces: Optional[str] = None  # directory of the tune spaces (<output>/tune_spaces with automatic steps)
+    env_setup: str                    # shell snippet preparing the environment of ca/root, or "none" (environment.py)
+    workdir: str                      # directory of the standalone build
+    gpu: Optional[int]
+    tune_spaces: str                  # directory of the tune spaces (<output>/tune_spaces with automatic steps)
 
     def save(self, directory):
         with open(os.path.join(directory, RUN_CONFIG), "w") as f:
@@ -113,11 +111,14 @@ class RunConfig:
 
 
 def load_run_config(directory):
-    """The run_config.yaml of a tuning run as a dict (older runs lack some keys). Raises FileNotFoundError."""
+    """The run_config.yaml of a tuning run as a dict. Raises FileNotFoundError, or ValueError if it lacks a setting
+    (written by an older o2gpu-tune)."""
     path = os.path.join(directory, RUN_CONFIG)
     if not os.path.exists(path):
         raise FileNotFoundError(f"No config found in {directory}")
     with open(path) as f:
         values = yaml.safe_load(f) or {}
-    known = {f.name for f in fields(RunConfig)}
-    return {k: v for k, v in values.items() if k in known}
+    missing = [f.name for f in fields(RunConfig) if f.name not in values]
+    if missing:
+        raise ValueError(f"{path} lacks {', '.join(missing)}: it was written by an older o2gpu-tune.")
+    return values

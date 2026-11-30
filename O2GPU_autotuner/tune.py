@@ -8,12 +8,12 @@ import time
 
 from O2GPU_autotuner import base_header, config, environment, spaces, step_finder
 from O2GPU_autotuner.backend import add_run_options, prepare_run
-from O2GPU_autotuner.base_header import BUNDLED
 from O2GPU_autotuner.orchestrator import Orchestrator
 from O2GPU_autotuner.step_tuner import StepTuner
 
 AUTO = "auto"            # --tune-spaces value (the default): find the steps from a profiling run of the defaults
 AUTO_SPACES = "tune_spaces"   # <output>/tune_spaces: the steps found for this output
+BUNDLED = "bundled"      # --tune-spaces value: the hand-written steps of O2GPU_autotuner/tune_spaces
 
 
 def step_defaults(header_text, step_spaces, steps):

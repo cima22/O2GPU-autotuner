@@ -2,8 +2,9 @@
 
     python3 -m pytest -m gpu -s tests/test_gpu_detect.py
 
-`-s` shows the report. Uses the same environment as o2gpu-tune: TUNER_ENV_SETUP, else TUNER_O2_DIR, else the
-CMake cache of the build in TUNER_WORKDIR (with o2gpu-tune's default when unset). TUNER_GPU selects the GPU. Run it from a clean shell, without sourcing prepare.sh.
+`-s` shows the report. Uses the same environment as o2gpu-tune: TUNER_ENV_SETUP, else prepare.sh of the O2 checkout in the CMake cache of
+the build in TUNER_WORKDIR (with o2gpu-tune's default when unset). TUNER_GPU selects the GPU. Run it from a clean shell,
+without sourcing prepare.sh.
 Takes well under a minute (a few small hipcc/nvcc compilations).
 """
 import glob
@@ -14,11 +15,11 @@ import subprocess
 import pytest
 
 from O2GPU_autotuner import config, environment, gpu
-from O2GPU_autotuner.backend import GPU_MEMORY, BenchmarkBackend
+from O2GPU_autotuner.backend import GPU_MEMORY, BenchmarkBackend, profiler_command
 
 pytestmark = pytest.mark.gpu
 
-TOOLS = ["python3", "nvidia-smi", "rocm-smi", "amd-smi", "rocminfo", "hipcc", "nvcc", "rocprofv3", "rocprofv2", "nsys", "root"]
+TOOLS = ["python3", "rocminfo", "hipcc", "nvcc", "rocprofv3", "nsys", "root"]
 
 
 @pytest.fixture(scope="module")
@@ -29,8 +30,8 @@ def prepared_env():
 
 
 @pytest.fixture(scope="module")
-def vendor(prepared_env):
-    detected = gpu.detect_vendor(env=prepared_env)
+def vendor():
+    detected = gpu.detect_vendor()
     if detected is None:
         pytest.fail("no GPU vendor detected (see the warnings above); o2gpu-tune would need --backend")
     return detected
@@ -62,7 +63,7 @@ def test_report_tools(prepared_env):
         device = os.path.join(os.path.dirname(vfile), "device")
         did = open(device).read().strip() if os.path.exists(device) else "?"
         print(f"  {card}: vendor {vid} ({gpu.PCI_VENDORS.get(vid.lower(), 'other')}), device {did}")
-    print(f"  -> {sorted(gpu.vendors_from_sysfs()) or 'none'}")
+    print(f"  -> {gpu.detect_vendor() or 'none'}")
 
     print(f"\n{'tool':<11} {'tuner environment':<45} prepared environment")
     for tool in TOOLS:
@@ -70,27 +71,12 @@ def test_report_tools(prepared_env):
         prep = shutil.which(tool, path=prepared_env.get("PATH")) if prepared_env else own
         print(f"{tool:<11} {own:<45} {prep or '-'}")
 
-    print("\n[smi] running the vendor tools:")
-    for label, env in (("tuner", None), ("prepared", prepared_env)):
-        for tool in ("nvidia-smi", "rocm-smi"):
-            if gpu.which(tool, env):
-                ok, out = run([tool], env)
-                status = "ok" if ok else failure(out)
-                print(f"  {tool} in the {label} environment: {status}")
-
 
 def test_prepared_python_runs(prepared_env):
-    """Python-script children (rocm-smi, ...) run with the first python3 on the prepared PATH, so it must start."""
+    """Python-script children run with the first python3 on the prepared PATH, so it must start."""
     ok, out = run(["python3", "-c", "import sys; print(sys.version.split()[0], sys.prefix)"], prepared_env)
     print(f"\n[python3] in the prepared environment: {' '.join(out) if ok else failure(out)}")
     assert ok, f"python3 does not start in the prepared environment: {failure(out)}"
-
-
-def test_vendor_and_model(vendor):
-    cmd = ["nvidia-smi", "-L"] if vendor == "nvidia" else ["rocm-smi", "--showproductname"]
-    ok, out = run(cmd)
-    print(f"\n[vendor] {vendor}")
-    print("\n".join("  " + line for line in out if line.strip() and not set(line) <= set("=-")))
 
 
 def test_device_limits(vendor, prepared_env, capsys):
@@ -110,11 +96,8 @@ def test_device_limits(vendor, prepared_env, capsys):
     assert props is not None and "[WARN]" not in warnings, "the device query failed and defaults were used (see above)"
 
 
-def test_profiler(vendor, prepared_env):
-    import shutil
-    path = prepared_env.get("PATH")
-    profiler = "nsys" if vendor == "nvidia" else ("rocprofv3" if shutil.which("rocprofv3", path=path)
-                                                 or not shutil.which("rocprofv2", path=path) else "rocprofv2")
+def test_profiler(vendor, prepared_env, tmp_path):
+    profiler = profiler_command(vendor, str(tmp_path))[0]
     ok, out = run([profiler, "--version"], prepared_env)
     print(f"\n[profiler] {profiler}: {out[-1] if out else ''}")
     assert ok, f"{profiler} --version failed in the prepared environment: {out[-3:]}"

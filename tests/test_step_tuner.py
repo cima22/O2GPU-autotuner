@@ -32,7 +32,7 @@ def test_range_block_sizes_respect_warp_and_limits(tmp_path, vendor, warp):
         assert bs % warp == 0 and warp <= bs <= lim["max_threads_per_block"]
         max_bpsm = min(lim["max_threads_per_sm"] // bs, lim["max_blocks_per_sm"])
         assert 0 <= bpsm <= max_bpsm
-        assert t.trial.user_attrs == {"K_block_size": bs, "K_blocks_per_sm": bpsm, "K_max_bpsm": max_bpsm}
+        assert t.trial.user_attrs == {"K_block_size": bs, "K_blocks_per_sm": bpsm}
         t.tell(1.0)
 
 
@@ -137,7 +137,7 @@ def test_study_persists_and_resumes(tmp_path):
         t.tell(v)
     assert (tmp_path / "step.db").exists()
     resumed = tuner(tmp_path, {"K": RANGE}, storage="sqlite")
-    assert len(resumed.study.trials) == 3 and resumed.best_trial.value == 1.0
+    assert len(resumed.study.trials) == 3 and resumed.study.best_trial.value == 1.0
 
 
 # ---------------------------------------------------------------- baseline (trial 0: the default configuration)
@@ -165,7 +165,7 @@ def test_baseline_is_trial_0_with_the_exact_defaults(tmp_path):
     t.record_baseline(42.0)
     trial = t.study.trials[0]
     assert trial.number == 0 and trial.state == TrialState.COMPLETE and trial.value == 42.0
-    assert trial.user_attrs == {BASELINE_ATTR: True, "K_block_size": 448, "K_blocks_per_sm": 3, "K_max_bpsm": 5, "PAR_U": 2}
+    assert trial.user_attrs == {BASELINE_ATTR: True, "K_block_size": 448, "K_blocks_per_sm": 3, "PAR_U": 2}
     assert trial.params["K_block_size"] == 448 and trial.params["PAR_U"] == 2
     assert bpsm_from_fraction(trial.params["K_blocks_per_sm_fraction"], 5) == 3
     assert t.has_baseline()
@@ -209,7 +209,7 @@ def test_sampling_after_baseline_uses_the_same_parameters(tmp_path):
         sample(t)
         assert set(t.trial.params) == set(t.study.trials[0].params)
         t.tell(20.0 + i)
-    assert t.best_trial.number == 0 and t.best_trial.user_attrs[BASELINE_ATTR]
+    assert t.study.best_trial.number == 0 and t.study.best_trial.user_attrs[BASELINE_ATTR]
 
 
 def test_baseline_survives_resume(tmp_path):

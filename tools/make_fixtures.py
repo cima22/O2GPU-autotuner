@@ -7,7 +7,7 @@
 Keeps the first --events events (split on the TPC chain's last kernel). In each event it keeps
 the first --per-kernel launches of every O2 kernel (krnl_*), the event delimiter, and a couple
 of foreign kernels (e.g. rocprim/cub) so the tests also cover rows that must not match a step.
-A few non-kernel rows (memcpy, API) are kept too, to check that the parsers filter them out.
+For nsys, a few non-kernel rows are kept too, to check that the parser filters them out.
 
 Regenerate the fixtures whenever a profiler changes its export format (e.g. nsys 2026.4.1).
 """
@@ -44,21 +44,19 @@ def select(kernels, n_events, per_kernel, foreign_per_event=2):
     return kept
 
 
-def trim_amd(src, dst, n_events, per_kernel, n_other=3):
+def trim_amd(src, dst, n_events, per_kernel):
     with open(src, newline="") as f:
         reader = csv.DictReader(f)
         fields = reader.fieldnames
         rows = list(reader)
-    kernels = sorted(((r["Kernel_Name"], int(r["Start_Timestamp"]), r) for r in rows if r["Operation"] == "KernelExecution"),
+    kernels = sorted(((r["Kernel_Name"], int(r["Start_Timestamp"]), r) for r in rows if r["Kind"] == "KERNEL_DISPATCH"),
                      key=lambda k: k[1])
-    kept = select(kernels, n_events, per_kernel)
-    others = [r for r in rows if r["Operation"] != "KernelExecution"][:n_other]
-    out = sorted(kept + others, key=lambda r: int(r["Start_Timestamp"]))
+    out = sorted(select(kernels, n_events, per_kernel), key=lambda r: int(r["Start_Timestamp"]))
     with open(dst, "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fields, quoting=csv.QUOTE_MINIMAL)
         writer.writeheader()
         writer.writerows(out)
-    print(f"{dst}: {len(out)} rows ({len(kept)} kernels)")
+    print(f"{dst}: {len(out)} kernels")
 
 
 def trim_nvidia(src, dst, n_events, per_kernel, n_other=3):

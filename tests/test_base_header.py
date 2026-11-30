@@ -178,12 +178,6 @@ def test_tune_spaces_match_generated_header(generated, spaces):
     assert bh.missing_names(generated[0], spaces) == []
 
 
-@pytest.mark.parametrize("vendor", ["amd", "nvidia"])
-def test_tune_spaces_match_bundled_headers(vendor, spaces):
-    with open(bh.bundled_parameter_file(vendor)) as f:
-        assert bh.missing_names(f.read(), spaces) == []
-
-
 def test_renamed_kernel_is_reported_with_suggestions():
     # Regression: GMMergerTrackFit was split into _def/_rebuild/_retry in O2. rewrite_header skipped the unknown
     # name, so the mergerTrackFit step tuned nothing and only measured noise.
@@ -223,7 +217,7 @@ def test_generate_base_header(tmp_path, spaces):
 
 def test_generate_base_header_ca_failure(tmp_path):
     out = "AMD_EUS_PER_CU not set in the parameters provided for the AMD GPU\nterminate called\n"
-    with pytest.raises(ValueError, match="(?s)launch bounds.*AMD_EUS_PER_CU not set.*--parameter-file bundled"):
+    with pytest.raises(ValueError, match="(?s)launch bounds.*AMD_EUS_PER_CU not set.*--parameter-file <header>"):
         bh.generate_base_header(PrintingBackend(out), str(tmp_path), o2_checkout(tmp_path))
 
 
@@ -250,14 +244,6 @@ def test_default_config_of_tune_spaces(generated, spaces):
     assert configs["CFDecodeZSDenseLink"] == {"block_size": 64, "blocks_per_sm": 16}
     assert configs["PAR_CF_SCAN_WORKGROUP_SIZE"] == 512
     assert configs["PAR_NEIGHBOURS_FINDER_UNROLL_GLOBAL"] == 2
-
-
-@pytest.mark.parametrize("vendor", ["amd", "nvidia"])
-def test_default_config_of_bundled_headers(vendor, spaces):
-    with open(bh.bundled_parameter_file(vendor)) as f:
-        text = f.read()
-    for step, space in spaces.items():
-        assert bh.default_config(text, space)[1] == [], step
 
 
 def test_default_config_compiles_to_the_defaults(generated, spaces):

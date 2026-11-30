@@ -1,4 +1,4 @@
-"""Environment for child processes (TUNER_ENV_SETUP): captured once, passed explicitly,
+"""Environment for child processes (--env-setup): captured once, passed explicitly,
 never applied to the tuner's own interpreter."""
 import os
 import stat
@@ -144,29 +144,6 @@ def test_run_and_log_failure_keeps_output(tmp_path):
     assert "before-crash" in log.read_text() and "Benchmark crashed" in log.read_text()
 
 
-def test_vendor_from_smi_searches_env_path(tmp_path):
-    tools = tmp_path / "gpu-system" / "bin"
-    tools.mkdir(parents=True)
-    executable(tools / "rocm-smi")
-    empty = tmp_path / "empty"
-    empty.mkdir()
-    assert gpu.vendor_from_smi(env={"PATH": str(tools)}) == "amd"
-    executable(tools / "nvidia-smi")
-    assert gpu.vendor_from_smi(env={"PATH": str(tools)}) == "nvidia"
-    assert gpu.vendor_from_smi(env={"PATH": str(empty)}) is None
-
-
-def test_vendor_from_smi_reports_failing_tool(tmp_path, capsys):
-    # Regression: rocm-smi (a Python script) failed in the ALICE environment and detection said only
-    # "found but not working properly", then the backend was left half-built.
-    tools = tmp_path / "bin"
-    tools.mkdir()
-    executable(tools / "rocm-smi", "#!/bin/sh\necho 'Fatal Python error: init_fs_encoding' >&2; exit 1\n")
-    assert gpu.vendor_from_smi(env={"PATH": str(tools)}) is None
-    out = capsys.readouterr().out
-    assert "rocm-smi found but failed in the prepared environment" in out and "init_fs_encoding" in out
-
-
 def fake_drm(root, *vendor_ids):
     for i, vid in enumerate(vendor_ids):
         device = root / f"card{i}" / "device"
@@ -185,56 +162,25 @@ def fake_pci(root, *devices):
     return str(root)
 
 
-def test_vendors_from_sysfs(tmp_path):
+def test_vendor_from_sysfs(tmp_path):
     nopci = str(tmp_path / "nopci")
-    assert gpu.vendors_from_sysfs(fake_drm(tmp_path / "a", "0x1002", "0x1002", "0x1a03"), nopci) == {"amd"}
-    assert gpu.vendors_from_sysfs(fake_drm(tmp_path / "n", "0x10de"), nopci) == {"nvidia"}
-    assert gpu.vendors_from_sysfs(str(tmp_path / "missing"), nopci) == set()
+    assert gpu.detect_vendor(fake_drm(tmp_path / "a", "0x1002", "0x1002", "0x1a03"), nopci) == "amd"
+    assert gpu.detect_vendor(fake_drm(tmp_path / "n", "0x10de"), nopci) == "nvidia"
 
 
-def test_vendors_from_pci_without_drm_nodes(tmp_path):
+def test_vendor_from_pci_without_drm_nodes(tmp_path):
     # Regression (epn035 on Alma 10): no vendor from /sys/class/drm, and the ROCm of alidist has no rocm-smi.
     pci = fake_pci(tmp_path / "pci", ("0x038000", "0x1002"), ("0x030000", "0x1a03"), ("0x020000", "0x10de"))
-    assert gpu.vendors_from_sysfs(str(tmp_path / "nodrm"), pci) == {"amd"}   # a NIC is not a GPU
-    assert gpu.vendors_from_sysfs(str(tmp_path / "nodrm"), fake_pci(tmp_path / "acc", ("0x120000", "0x10de"))) == {"nvidia"}
+    assert gpu.detect_vendor(str(tmp_path / "nodrm"), pci) == "amd"   # a NIC is not a GPU
+    assert gpu.detect_vendor(str(tmp_path / "nodrm"), fake_pci(tmp_path / "acc", ("0x120000", "0x10de"))) == "nvidia"
 
 
-def test_amd_smi_is_a_fallback(tmp_path, capsys):
-    tools = tmp_path / "bin"
-    tools.mkdir()
-    executable(tools / "amd-smi", '#!/bin/sh\n[ "$1" = list ] || exit 2\n')
-    assert gpu.vendor_from_smi(env={"PATH": str(tools)}) == "amd"
-
-
-def test_failed_detection_says_what_it_saw(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
-    assert gpu.detect_vendor(env={"PATH": str(tmp_path / "nothing")}, drm_root=str(tmp_path / "d"),
-                                                pci_root=str(tmp_path / "p")) is None
+def test_failed_detection_says_what_it_saw(tmp_path, capsys):
+    assert gpu.detect_vendor(str(tmp_path / "d"), str(tmp_path / "p")) is None
     assert "no AMD or NVIDIA GPU" in capsys.readouterr().out
-
-
-def test_detection_prefers_sysfs_over_broken_smi(tmp_path, monkeypatch):
-    tools = tmp_path / "bin"
-    tools.mkdir()
-    executable(tools / "rocm-smi", "#!/bin/sh\nexit 1\n")
-    monkeypatch.setenv("PATH", str(tools))
-    drm = fake_drm(tmp_path / "drm", "0x1002")
-    assert gpu.detect_vendor(env={"PATH": str(tools)}, drm_root=drm, pci_root=str(tmp_path / "nopci")) == "amd"
-
-
-def test_detection_tries_own_environment_before_prepared_one(tmp_path, monkeypatch):
-    system, prepared = tmp_path / "system", tmp_path / "prepared"
-    system.mkdir()
-    prepared.mkdir()
-    executable(system / "rocm-smi")                  # works with the system python3
-    executable(prepared / "rocm-smi", "#!/bin/sh\nexit 1\n")      # breaks with ALICE's python3
-    monkeypatch.setenv("PATH", str(system))
-    nodrm = str(tmp_path / "nodrm")
-    assert gpu.detect_vendor(env={"PATH": str(prepared)}, drm_root=nodrm, pci_root=nodrm) == "amd"
-    monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
-    executable(prepared / "nvidia-smi")
-    assert gpu.detect_vendor(env={"PATH": str(prepared)}, drm_root=nodrm, pci_root=nodrm) == "nvidia"
-    assert gpu.detect_vendor(env={"PATH": str(tmp_path / "nothing")}, drm_root=nodrm, pci_root=nodrm) is None
+    both = fake_drm(tmp_path / "both", "0x1002", "0x10de")
+    assert gpu.detect_vendor(both, str(tmp_path / "p")) is None
+    assert "amd and nvidia" in capsys.readouterr().out
 
 
 def test_unknown_vendor_is_an_error(tmp_path, monkeypatch):
@@ -256,17 +202,16 @@ def fake_compiler(tmp_path, name, program_output, fail=False):
 
 
 def test_device_query_compiles_and_parses(tmp_path):
-    env = fake_compiler(tmp_path, "hipcc", "64 60 2560 1024 65536 65536 32")
+    env = fake_compiler(tmp_path, "hipcc", "64 2560 1024 32")
     props = gpu.device_query("amd", env, device=3)
-    assert props == {"warp_size": 64, "multiprocessors": 60, "max_threads_per_sm": 2560, "max_threads_per_block": 1024,
-                     "registers_per_sm": 65536, "shared_mem_per_sm": 65536, "max_blocks_per_sm": 32}
+    assert props == {"warp_size": 64, "max_threads_per_sm": 2560, "max_threads_per_block": 1024, "max_blocks_per_sm": 32}
     source = (tmp_path / "source").read_text()
     assert "hipGetDeviceProperties(&p, 3)" in source   # the selected GPU, not always device 0
 
 
 def test_device_query_builds_in_a_private_directory(tmp_path):
     # Regression: the query programs were written to fixed /tmp paths shared by every run and user on the node.
-    env = fake_compiler(tmp_path, "nvcc", "32 132 2048 1024 65536 233472 32")
+    env = fake_compiler(tmp_path, "nvcc", "32 2048 1024 32")
     tools = tmp_path / "bin"
     (tools / "nvcc").write_text((tools / "nvcc").read_text().replace('cp "$1"', 'echo "$1" > "' + str(tmp_path) + '/where"; cp "$1"'))
     assert gpu.device_query("nvidia", env)["warp_size"] == 32
@@ -274,7 +219,7 @@ def test_device_query_builds_in_a_private_directory(tmp_path):
     assert os.path.basename(os.path.dirname(used)).startswith("o2gpu_device_query_") and not os.path.exists(used)
 
 
-@pytest.mark.parametrize("fail, output", [(True, ""), (False, "garbage"), (False, "64 60")])
+@pytest.mark.parametrize("fail, output", [(True, ""), (False, "garbage"), (False, "64 2560")])
 def test_device_query_warns_on_fallback(tmp_path, capsys, fail, output):
     env = fake_compiler(tmp_path, "hipcc", output, fail=fail)
     assert gpu.device_query("amd", env) is None
@@ -290,10 +235,8 @@ def test_device_query_without_compiler(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("vendor, output, expected", [
-    ("amd", "64 60 2560 1024 65536 65536 32",
-     (64, {"max_threads_per_sm": 2560, "max_threads_per_block": 1024, "registers_per_sm": -1, "shared_mem_per_sm": 65536, "max_blocks_per_sm": 24})),
-    ("nvidia", "32 132 2048 1024 65536 233472 32",
-     (32, {"max_threads_per_sm": 2048, "max_threads_per_block": 1024, "registers_per_sm": 65536, "shared_mem_per_sm": 233472, "max_blocks_per_sm": 32})),
+    ("amd", "64 2560 1024 32", (64, {"max_threads_per_sm": 2560, "max_threads_per_block": 1024, "max_blocks_per_sm": 24})),
+    ("nvidia", "32 2048 1024 32", (32, {"max_threads_per_sm": 2048, "max_threads_per_block": 1024, "max_blocks_per_sm": 32})),
 ])
 def test_device_limits(tmp_path, vendor, output, expected):
     env = fake_compiler(tmp_path, "hipcc" if vendor == "amd" else "nvcc", output)
@@ -303,7 +246,7 @@ def test_device_limits(tmp_path, vendor, output, expected):
 def test_device_limits_defaults(tmp_path):
     env = fake_compiler(tmp_path, "hipcc", "", fail=True)
     warp, limits = gpu.device_limits("amd", env)
-    assert warp == 64 and limits["max_threads_per_sm"] == 2048 and limits["registers_per_sm"] == -1
+    assert warp == 64 and limits == {"max_threads_per_sm": 2048, "max_threads_per_block": 1024, "max_blocks_per_sm": 24}
 
 
 def test_missing_profiler_is_reported(tmp_path, monkeypatch, capsys):
@@ -317,7 +260,7 @@ def test_missing_profiler_is_reported(tmp_path, monkeypatch, capsys):
     assert "[WARN] nsys not found" in capsys.readouterr().out
 
 
-# ---------------------------------------------------------------- automatic setup (TUNER_O2_DIR / CMake cache)
+# ---------------------------------------------------------------- automatic setup (CMake cache)
 
 def make_alice_tree(root, with_sw=True, with_prepare=True):
     """Fake aliBuild layout: <root>/O2 (sources with prepare.sh), <root>/sw, and a standalone build
@@ -417,22 +360,8 @@ def test_resolve_explicit_wins(tmp_path, monkeypatch):
     o2, src, workdir = make_alice_tree(tmp_path)
     write_cache(workdir / "build" / "CMakeCache.txt", src)
     monkeypatch.setenv("TUNER_ENV_SETUP", "from-env-var")
-    monkeypatch.setenv("TUNER_O2_DIR", str(o2))
     assert environment.resolve_setup("from-cli", str(workdir))[0] == "from-cli"
-    assert environment.resolve_setup(None, str(workdir))[0] == "from-env-var"
-
-
-def test_resolve_o2_dir_variable(tmp_path, monkeypatch):
-    o2, _, workdir = make_alice_tree(tmp_path)          # no CMake cache: only TUNER_O2_DIR can work
-    monkeypatch.setenv("TUNER_O2_DIR", str(o2))
-    setup, origin = environment.resolve_setup(None, str(workdir))
-    assert setup == environment.setup_from_o2_dir(str(o2)) and "TUNER_O2_DIR" in origin
-
-
-def test_resolve_invalid_o2_dir_variable_raises(tmp_path, monkeypatch):
-    monkeypatch.setenv("TUNER_O2_DIR", str(tmp_path / "nope"))
-    with pytest.raises(RuntimeError, match="prepare.sh not found"):
-        environment.resolve_setup(None, None)
+    assert environment.resolve_setup(None, str(workdir))[0] == "from-env-var"   # e.g. prepare.sh + ROCm's init.sh
 
 
 def test_resolve_derives_from_cmake_cache(tmp_path):
@@ -456,13 +385,10 @@ def test_resolve_nothing_found_inherits(tmp_path):
 
 
 @pytest.mark.parametrize("value", ["none", "NONE", " None "])
-def test_resolve_none_disables_even_if_derivable(tmp_path, monkeypatch, value):
+def test_resolve_none_disables_even_if_derivable(tmp_path, value):
     o2, src, workdir = make_alice_tree(tmp_path)
     write_cache(workdir / "build" / "CMakeCache.txt", src)
-    monkeypatch.setenv("TUNER_O2_DIR", str(o2))
     assert environment.resolve_setup(value, str(workdir))[0] is None
-    monkeypatch.setenv("TUNER_ENV_SETUP", value)
-    assert environment.resolve_setup(None, str(workdir))[0] is None
 
 
 def test_resolve_and_load_end_to_end(tmp_path, capsys):
@@ -478,7 +404,7 @@ def test_resolve_and_load_failure_explains_override(tmp_path):
     o2, src, workdir = make_alice_tree(tmp_path)
     (src / "cmake" / "prepare.sh").write_text('echo "Error obtaining aliBuild architecture" >&2\nreturn 1\n')
     write_cache(workdir / "build" / "CMakeCache.txt", src)
-    with pytest.raises(RuntimeError, match=r"aliBuild architecture[\s\S]*TUNER_ENV_SETUP=none"):
+    with pytest.raises(RuntimeError, match=r"aliBuild architecture[\s\S]*--env-setup none"):
         environment.resolve_and_load(None, str(workdir))
 
 

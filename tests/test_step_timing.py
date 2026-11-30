@@ -115,12 +115,12 @@ def _independent_tracklet_spans():
     """Recompute the tracklet step busy times from the raw CSV with plain Python, as a cross-check: the time covered
     by at least one tracklet kernel, from a sweep over the start and end points."""
     with open(FIXTURES / "amd" / "times_raw_3events.csv", newline="") as f:
-        rows = sorted((r for r in csv.DictReader(f) if r["Operation"] == "KernelExecution"),
+        rows = sorted((r for r in csv.DictReader(f) if r["Kind"] == "KERNEL_DISPATCH"),
                       key=lambda r: int(r["Start_Timestamp"]))
     spans, cur = [], []
     for r in rows:
         if r["Kernel_Name"] in krnl(*TRACKLET):
-            cur.append((int(r["Start_Timestamp"]), int(r["Stop_Timestamp"])))
+            cur.append((int(r["Start_Timestamp"]), int(r["End_Timestamp"])))
         if r["Kernel_Name"] == LAST_KERNEL:
             points = sorted([(s, 1) for s, _ in cur] + [(e, -1) for _, e in cur])
             running, busy = 0, 0

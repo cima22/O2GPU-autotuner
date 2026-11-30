@@ -227,15 +227,14 @@ def write_validation(workdir, rows, comparison):
 DETERMINISTIC_WORKDIR_VAR = "TUNER_DETERMINISTIC_WORKDIR"
 
 
-def run_deterministic_check(det_dir, workdir, run_config, param_file, tuned_config, env, gpu, backend_factory,
-                            counts_only=False):
+def run_deterministic_check(det_dir, workdir, run_config, param_file, tuned_config, env, gpu, backend_factory):
     """Run the deterministic check (see O2GPU_autotuner/deterministic.py) with the ca of `det_dir`, a standalone build
     compiled with GPUCA_DETERMINISTIC_MODE=GPU: the base header and the tuned configuration, dumped with that build.
     Writes deterministic_summary.yaml. Returns the Result."""
     if not os.path.isfile(os.path.join(det_dir, "ca")):
         raise ValueError(f"No ca in the deterministic build directory {det_dir}")
     config.check_dataset(det_dir, run_config["dataset"])
-    o2_checks.warn_about_bugs(det_dir, environment.find_o2_dir(det_dir), run_config.get("backend"))
+    o2_checks.warn_about_bugs(det_dir, environment.find_o2_dir(det_dir), run_config["backend"])
     backend = backend_factory(workdir, backend=str(run_config["backend"]), num_runs=1, env=env, ca_dir=det_dir, gpu=gpu,
                               dataset=run_config["dataset"], num_events=run_config["nEvents"])
     scratch = os.path.join(workdir, "work")
@@ -244,7 +243,7 @@ def run_deterministic_check(det_dir, workdir, run_config, param_file, tuned_conf
              OPTIMIZED: os.path.join(scratch, "deterministic_optimized.par")}
     backend.update_param_file({}, param_file, dump_path=dumps[DEFAULT])          # dumped with this build's headers
     backend.update_param_file(tuned_config, param_file, dump_path=dumps[OPTIMIZED])
-    lines = deterministic.run_checks(backend, dumps, config.log_dir(workdir), counts_only=counts_only)
+    lines = deterministic.run_checks(backend, dumps, config.log_dir(workdir))
     result = deterministic.compare(lines)
     print()
     print(deterministic.format_report(result, det_dir))
@@ -268,22 +267,18 @@ def parse_args(argv=None):
                              "the tuning did not set --nEvents, otherwise `ca -n <nEvents>` is used (default: 12)")
     parser.add_argument("--workdir", default=None,
                         help="Directory of the standalone build containing ca (default: the one used by o2gpu-tune, saved in "
-                             f"run_config.yaml; for older runs ${config.WORKDIR_VAR}, else ../standalone next to this repository)")
+                             "run_config.yaml)")
     parser.add_argument("--gpu", default=None,
                         help="GPU device index used by ca (default: the one used by o2gpu-tune, saved in run_config.yaml)")
     parser.add_argument("--env-setup", default=None,
                         help="Shell snippet preparing the environment for ca/root, or 'none' (default: the one "
-                             "used by o2gpu-tune, saved in run_config.yaml; for older runs the same automatic "
-                             f"choice as o2gpu-tune: ${environment.ENV_VAR}, ${environment.O2_DIR_VAR}, CMake cache)")
+                             "used by o2gpu-tune, saved in run_config.yaml)")
     parser.add_argument("--deterministic-workdir", default=None,
                         help="Standalone build compiled with GPUCA_DETERMINISTIC_MODE=GPU: also check that the tuned "
                              "parameters give exactly the results of the defaults there "
                              f"(default: ${DETERMINISTIC_WORKDIR_VAR}, else no check)")
     parser.add_argument("--deterministic-only", action="store_true",
                         help="Only the deterministic check, without the timing validation")
-    parser.add_argument("--deterministic-counts-only", action="store_true",
-                        help="Compare only the cluster and track counts, not the hash of the output dump (for an O2 "
-                             "without the --PROCdebugDumpFinal option)")
     args = parser.parse_args(argv)
     args.deterministic_workdir = config.setting(args.deterministic_workdir, DETERMINISTIC_WORKDIR_VAR)
     if args.deterministic_only and not args.deterministic_workdir:
@@ -298,16 +293,6 @@ def parse_args(argv=None):
         parser.error("--confidence must be in (0, 1)")
     return args
 
-def resolve_env_setup(cli_value, config):
-    """Explicit setup for environment.resolve_and_load: --env-setup, else exactly what o2gpu-tune
-    used (saved in run_config.yaml, "none" if it inherited its environment), else None for runs
-    made before env_setup was recorded (then the automatic choice applies)."""
-    if cli_value:
-        return cli_value
-    if "env_setup" in config:
-        return config["env_setup"] or environment.DISABLED
-    return None
-
 def main(argv=None, backend_factory=BenchmarkBackend):
     environment.line_buffered_output()
     args = parse_args(argv)
@@ -317,13 +302,13 @@ def main(argv=None, backend_factory=BenchmarkBackend):
         return 1
     try:
         run_config = config.load_run_config(workdir)
-        ca_dir = config.workdir(args.workdir or run_config.get("workdir"))
-        gpu = config.gpu(args.gpu) if args.gpu is not None else run_config.get("gpu")
-        child_env, _ = environment.resolve_and_load(resolve_env_setup(args.env_setup, run_config), ca_dir)
+        ca_dir = config.workdir(args.workdir or run_config["workdir"])
+        gpu = config.gpu(args.gpu) if args.gpu is not None else run_config["gpu"]
+        child_env, _ = environment.resolve_and_load(args.env_setup or run_config["env_setup"], ca_dir)
     except (FileNotFoundError, RuntimeError, ValueError) as e:
         print(f"[ERROR] {e}")
         return 1
-    o2_checks.warn_about_bugs(ca_dir, environment.find_o2_dir(ca_dir), run_config.get("backend"))
+    o2_checks.warn_about_bugs(ca_dir, environment.find_o2_dir(ca_dir), run_config["backend"])
     print("\n========== EXTRACTING BEST CONFIGS ==========\n")
     try:
         merged_config, merged_user_attrs = extract_best_configs(workdir)
@@ -364,7 +349,7 @@ def main(argv=None, backend_factory=BenchmarkBackend):
         print(f"\n========== DETERMINISTIC CHECK ({det_dir}) ==========\n")
         try:
             result = run_deterministic_check(det_dir, workdir, run_config, param_file, reshaped_config, child_env,
-                                             gpu, backend_factory, counts_only=args.deterministic_counts_only)
+                                             gpu, backend_factory)
         except Exception as e:
             print(f"[ERROR] Deterministic check failed: {e}")
             return 1

@@ -60,7 +60,7 @@ def check_mode(output, build_dir, require_enabled=True):
     check_crash(output, build_dir)
     bad = INVALID_ARGUMENT.search(output)
     if bad:
-        hint = (" (an O2 from before the debugDumpFinal option: pass --deterministic-counts-only)"
+        hint = (" (an O2 from before the debugDumpFinal option: build it from a newer O2)"
                 if "debugDump" in bad.group(1) else "")
         raise ValueError(f"ca of {build_dir} does not know the option {bad.group(1)}{hint}")
     if NOT_COMPILED in output:
@@ -89,7 +89,7 @@ def compare(lines):
     return Result(DIFFERENT if diff else IDENTICAL, lines, diff, OPTIMIZED_RUN)
 
 
-def run_checks(backend, dumps, log_dir, counts_only=False, timeout=None):
+def run_checks(backend, dumps, log_dir, timeout=None):
     """Run ca of `backend` (its ca_dir: the deterministic build) for RUNS with the parameter dumps `dumps`
     ({"default": path, "optimized": path}). Output of each run in <log_dir>/deterministic_<run>.log.
     Returns {run: [result lines]}. Raises ValueError if the mode is not active, RuntimeError if ca fails."""
@@ -100,7 +100,7 @@ def run_checks(backend, dumps, log_dir, counts_only=False, timeout=None):
         log = os.path.join(log_dir, f"deterministic_{run}.log")
         print(f"[INFO] Deterministic run '{run}' ({parameters} parameters): output in {log}")
         try:
-            backend.run_ca(dumps[parameters], *OPTIONS, *([] if counts_only else DUMP_OPTIONS), log=log, timeout=timeout,
+            backend.run_ca(dumps[parameters], *OPTIONS, *DUMP_OPTIONS, log=log, timeout=timeout,
                            global_log=os.path.join(log_dir, "deterministic.log"))
         except (RuntimeError, TimeoutError) as e:
             with open(log, errors="replace") as f:

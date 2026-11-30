@@ -7,7 +7,7 @@ shell and captures the environment produced by a setup command once, then passes
 to every child process. The tuner's own interpreter never sees it.
 
 PYTHONHOME/PYTHONPATH are kept in the captured copy: ALICE's python3 comes first on its PATH and
-cannot start without them, which breaks Python-script children such as rocm-smi. Children thus get
+cannot start without them, which breaks Python-script children. Children thus get
 exactly the environment they would get in a shell where prepare.sh was sourced.
 """
 import os
@@ -15,8 +15,7 @@ import shlex
 import subprocess
 
 ENV_VAR = "TUNER_ENV_SETUP"
-O2_DIR_VAR = "TUNER_O2_DIR"
-DISABLED = "none"   # TUNER_ENV_SETUP=none: do not load anything, inherit the current environment
+DISABLED = "none"   # --env-setup none: do not load anything, inherit the current environment
 
 # Path of the standalone environment script inside an O2 checkout.
 PREPARE_SCRIPT = os.path.join("GPU", "GPUTracking", "Standalone", "cmake", "prepare.sh")
@@ -98,10 +97,7 @@ def find_o2_dir_from_build(workdir):
 
 
 def find_o2_dir(workdir):
-    """The O2 checkout: $TUNER_O2_DIR, else the one recorded in the CMake cache of the build in `workdir`, else None."""
-    o2_dir = os.getenv(O2_DIR_VAR)
-    if o2_dir:
-        return os.path.realpath(os.path.expanduser(o2_dir))
+    """The O2 checkout recorded in the CMake cache of the build in `workdir`, else None."""
     return find_o2_dir_from_build(workdir)[0]
 
 
@@ -116,7 +112,7 @@ def setup_from_o2_dir(o2_dir):
         raise RuntimeError(f"prepare.sh not found: {prepare}")
     if not os.path.isdir(os.path.join(base, "sw")):
         raise RuntimeError(f"No sw/ directory in {base} (the parent of {o2_dir}): prepare.sh sources sw/<arch>/... "
-                           f"from there. Set {ENV_VAR} explicitly instead.")
+                           "from there. Pass --env-setup explicitly instead.")
     return f"cd {shlex.quote(base)} && source {shlex.quote(prepare)}"
 
 
@@ -124,27 +120,22 @@ def resolve_setup(explicit=None, workdir=None):
     """Decide which setup command to use. Returns (setup or None, origin description).
 
     1. `explicit` (--env-setup), else $TUNER_ENV_SETUP; the value "none" disables loading.
-    2. $TUNER_O2_DIR: source prepare.sh of that O2 checkout (errors are raised).
-    3. Derived from the CMake cache of the standalone build in `workdir` (TUNER_WORKDIR); if the
+    2. prepare.sh of the O2 checkout recorded in the CMake cache of the standalone build in `workdir`; if the
        derived paths are unusable, a warning is printed and nothing is loaded.
-    4. None: child processes inherit the current environment.
+    3. None: child processes inherit the current environment.
     """
-    if explicit is None:
-        explicit = os.getenv(ENV_VAR)
+    explicit = explicit or os.getenv(ENV_VAR)
     if explicit:
         if explicit.strip().lower() == DISABLED:
-            return None, f"disabled ({ENV_VAR}=none), using the current environment"
+            return None, "disabled (--env-setup none), using the current environment"
         return explicit, f"--env-setup / ${ENV_VAR}"
-    o2_dir = os.getenv(O2_DIR_VAR)
-    if o2_dir:
-        return setup_from_o2_dir(o2_dir), f"${O2_DIR_VAR}={o2_dir}"
     o2_dir, cache = find_o2_dir_from_build(workdir)
     if o2_dir:
         try:
             return setup_from_o2_dir(o2_dir), f"derived from {cache}"
         except RuntimeError as e:
             print(f"[WARNING] Could not derive the environment setup from {cache}: {e}")
-    return None, f"no setup found ({ENV_VAR}, {O2_DIR_VAR} or CMakeCache.txt in TUNER_WORKDIR), using the current environment"
+    return None, f"no setup found (--env-setup, or CMakeCache.txt in the build directory {workdir}), using the current environment"
 
 
 def resolve_and_load(explicit=None, workdir=None):
@@ -156,7 +147,7 @@ def resolve_and_load(explicit=None, workdir=None):
     try:
         return load_env(setup), setup
     except RuntimeError as e:
-        raise RuntimeError(f"{e}\n(setup from {origin}; set {ENV_VAR} to override it, or {ENV_VAR}=none to disable it)") from e
+        raise RuntimeError(f"{e}\n(setup from {origin}; pass --env-setup to override it, or --env-setup none to disable it)") from e
 
 
 def line_buffered_output():
