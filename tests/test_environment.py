@@ -175,10 +175,42 @@ def fake_drm(root, *vendor_ids):
     return str(root)
 
 
+def fake_pci(root, *devices):
+    """devices: (class, vendor) of PCI devices."""
+    for i, (cls, vid) in enumerate(devices):
+        device = root / f"0000:{i:02x}:00.0"
+        device.mkdir(parents=True)
+        (device / "class").write_text(cls + "\n")
+        (device / "vendor").write_text(vid + "\n")
+    return str(root)
+
+
 def test_vendors_from_sysfs(tmp_path):
-    assert BenchmarkBackend._vendors_from_sysfs(fake_drm(tmp_path / "a", "0x1002", "0x1002", "0x1a03")) == {"amd"}
-    assert BenchmarkBackend._vendors_from_sysfs(fake_drm(tmp_path / "n", "0x10de")) == {"nvidia"}
-    assert BenchmarkBackend._vendors_from_sysfs(str(tmp_path / "missing")) == set()
+    nopci = str(tmp_path / "nopci")
+    assert BenchmarkBackend._vendors_from_sysfs(fake_drm(tmp_path / "a", "0x1002", "0x1002", "0x1a03"), nopci) == {"amd"}
+    assert BenchmarkBackend._vendors_from_sysfs(fake_drm(tmp_path / "n", "0x10de"), nopci) == {"nvidia"}
+    assert BenchmarkBackend._vendors_from_sysfs(str(tmp_path / "missing"), nopci) == set()
+
+
+def test_vendors_from_pci_without_drm_nodes(tmp_path):
+    # Regression (epn035 on Alma 10): no vendor from /sys/class/drm, and the ROCm of alidist has no rocm-smi.
+    pci = fake_pci(tmp_path / "pci", ("0x038000", "0x1002"), ("0x030000", "0x1a03"), ("0x020000", "0x10de"))
+    assert BenchmarkBackend._vendors_from_sysfs(str(tmp_path / "nodrm"), pci) == {"amd"}   # a NIC is not a GPU
+    assert BenchmarkBackend._vendors_from_sysfs(str(tmp_path / "nodrm"), fake_pci(tmp_path / "acc", ("0x120000", "0x10de"))) == {"nvidia"}
+
+
+def test_amd_smi_is_a_fallback(tmp_path, capsys):
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    executable(tools / "amd-smi", '#!/bin/sh\n[ "$1" = list ] || exit 2\n')
+    assert BenchmarkBackend._vendor_from_smi(env={"PATH": str(tools)}) == "amd"
+
+
+def test_failed_detection_says_what_it_saw(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
+    assert BenchmarkBackend._detect_GPUs_vendor(env={"PATH": str(tmp_path / "nothing")}, drm_root=str(tmp_path / "d"),
+                                                pci_root=str(tmp_path / "p")) is None
+    assert "no AMD or NVIDIA GPU" in capsys.readouterr().out
 
 
 def test_detection_prefers_sysfs_over_broken_smi(tmp_path, monkeypatch):
@@ -187,7 +219,7 @@ def test_detection_prefers_sysfs_over_broken_smi(tmp_path, monkeypatch):
     executable(tools / "rocm-smi", "#!/bin/sh\nexit 1\n")
     monkeypatch.setenv("PATH", str(tools))
     drm = fake_drm(tmp_path / "drm", "0x1002")
-    assert BenchmarkBackend._detect_GPUs_vendor(env={"PATH": str(tools)}, drm_root=drm) == "amd"
+    assert BenchmarkBackend._detect_GPUs_vendor(env={"PATH": str(tools)}, drm_root=drm, pci_root=str(tmp_path / "nopci")) == "amd"
 
 
 def test_detection_tries_own_environment_before_prepared_one(tmp_path, monkeypatch):
@@ -197,11 +229,11 @@ def test_detection_tries_own_environment_before_prepared_one(tmp_path, monkeypat
     executable(prepared / "rocm-smi", "#!/bin/sh\nexit 1\n")      # breaks with ALICE's python3
     monkeypatch.setenv("PATH", str(system))
     nodrm = str(tmp_path / "nodrm")
-    assert BenchmarkBackend._detect_GPUs_vendor(env={"PATH": str(prepared)}, drm_root=nodrm) == "amd"
+    assert BenchmarkBackend._detect_GPUs_vendor(env={"PATH": str(prepared)}, drm_root=nodrm, pci_root=nodrm) == "amd"
     monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
     executable(prepared / "nvidia-smi")
-    assert BenchmarkBackend._detect_GPUs_vendor(env={"PATH": str(prepared)}, drm_root=nodrm) == "nvidia"
-    assert BenchmarkBackend._detect_GPUs_vendor(env={"PATH": str(tmp_path / "nothing")}, drm_root=nodrm) is None
+    assert BenchmarkBackend._detect_GPUs_vendor(env={"PATH": str(prepared)}, drm_root=nodrm, pci_root=nodrm) == "nvidia"
+    assert BenchmarkBackend._detect_GPUs_vendor(env={"PATH": str(tmp_path / "nothing")}, drm_root=nodrm, pci_root=nodrm) is None
 
 
 def test_unknown_vendor_is_an_error(tmp_path, monkeypatch):

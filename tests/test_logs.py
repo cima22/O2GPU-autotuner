@@ -160,3 +160,46 @@ def test_parameter_dump_written_without_shell(tmp_path):
     assert rewritten.read_text() == "#define GPUCA_LB_GPUTPCA 128\n"
     assert header.read_text() == "#define GPUCA_LB_GPUTPCA 256, 2\n"   # the base header is never overwritten
     assert sorted(p.name for p in output.iterdir()) == ["logs", "work"]
+
+
+# ---------------------------------------------------------------- AMD profiler: rocprofv3 (ROCm >= 7), else rocprofv2
+
+def test_rocprofv3_kernel_trace_becomes_times_raw(tmp_path):
+    backend = bare_backend(tmp_path, tmp_path)
+    backend.backend, backend.profiler = "amd", "rocprofv3"
+    (tmp_path / "times_raw_kernel_trace.csv").write_text("Kind,Kernel_Name\n")
+    (tmp_path / "times_raw.csv").write_text("old\n")
+    backend._postprocess_profiler_output()
+    assert (tmp_path / "times_raw.csv").read_text() == "Kind,Kernel_Name\n"
+    assert not (tmp_path / "times_raw_kernel_trace.csv").exists()
+
+
+def test_rocprofv3_trace_in_a_subfolder_is_found(tmp_path):
+    backend = bare_backend(tmp_path, tmp_path)
+    backend.backend, backend.profiler = "amd", "rocprofv3"
+    (tmp_path / "host" / "123").mkdir(parents=True)
+    (tmp_path / "host" / "123" / "123_kernel_trace.csv").write_text("x\n")
+    backend._postprocess_profiler_output()
+    assert (tmp_path / "times_raw.csv").read_text() == "x\n"
+
+
+def test_rocprofv3_without_trace_is_an_error(tmp_path):
+    backend = bare_backend(tmp_path, tmp_path)
+    backend.backend, backend.profiler = "amd", "rocprofv3"
+    with pytest.raises(RuntimeError, match="no kernel trace"):
+        backend._postprocess_profiler_output()
+
+
+@pytest.mark.parametrize("tools, expected", [(["rocprofv3", "rocprofv2"], "rocprofv3"), (["rocprofv2"], "rocprofv2"),
+                                             (["rocprofv3"], "rocprofv3"), ([], "rocprofv3")])
+def test_amd_profiler_choice(tmp_path, monkeypatch, tools, expected):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for t in tools:
+        (bin_dir / t).write_text("#!/bin/sh\nexit 0\n")
+        (bin_dir / t).chmod(0o755)
+    monkeypatch.setattr(BenchmarkBackend, "device_limits", staticmethod(lambda *a, **k: (64, {})))
+    backend = BenchmarkBackend(str(tmp_path / "out"), backend="amd", env={"PATH": str(bin_dir)}, ca_dir=str(tmp_path))
+    assert backend.profiler == expected
+    if expected == "rocprofv3":
+        assert backend.profiler_options[-1] == "--" and "--kernel-trace" in backend.profiler_options

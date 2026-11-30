@@ -129,6 +129,16 @@ p-value     = 1.78e-14  (Welch's t-test, df = 8.0)
 Verdict: IMPROVEMENT
 ====================================
 ```
+
+#### Deterministic check
+Launch bounds must not change the results. A normal build varies slightly from run to run, so a difference can't be told from noise; a build in deterministic mode gives identical results every time, so any difference between the defaults and the tuned parameters is a bug, in O2 or in the parameters. With `--deterministic-workdir <build>` (or `$TUNER_DETERMINISTIC_WORKDIR`), `o2gpu-analyze` also runs the `ca` of a standalone build compiled with `set(GPUCA_DETERMINISTIC_MODE GPU)`, with `--PROCdeterministicGPUReconstruction 1`:
+1. the defaults twice: they must agree, otherwise the deterministic mode is not effective and the verdict is `NOT DETERMINISTIC`;
+2. the tuned parameters once, compared with the defaults.
+
+It compares the per-event cluster and track counts and the hash of `ca`'s full output dump (`--PROCdebugDumpFinal 1 --PROCdebugDumpChecksum 1`); the verdict is `IDENTICAL` or `DIFFERENT`, with the differing lines. Both parameter sets are dumped with the deterministic build's headers, using the dataset and number of events of the tuning, and that build needs the dataset in its `events/`. The outputs are in `<output>/logs/deterministic_*.log` and the result in `deterministic_summary.yaml`. The exit code is 1 unless the verdict is `IDENTICAL`.
+- `--deterministic-only` skips the timing validation.
+- `--deterministic-counts-only` compares only the counts, for an O2 without `--PROCdebugDumpFinal`.
+
 ### Tune spaces
 The tuners optimises multiple ensemble of kernels (steps) at the same time. For a correct optimisation, these steps must be independent, i.e. they must not run at the same time on the GPU. The kernels within the same step can run concurrently. By default `o2gpu-tune` finds the steps itself (see [Finding the steps automatically](#finding-the-steps-automatically)). To give them instead, create a directory containing one `yaml` file for each step and pass it with `--tune-spaces` (or export `TUNE_SPACE_DIR`). The hand-written steps of `O2GPU_autotuner/tune_spaces` are used with `--tune-spaces bundled`. \
 The `block_size` parameter can be of two types:
@@ -154,6 +164,9 @@ The `block_size` parameter can be of two types:
       step: 1
   ```
 
+#### Parameters that are never tuned
+`O2GPU_autotuner/do_not_tune.yaml` lists parameters the tuner must never change, each with its reason. Currently: `PAR_TPC_MERGER_REBUILD_CONSTRAINED_ROW_MEMORY` (selects another algorithm and memory layout for the track rebuild), `PAR_AMD_EUS_PER_CU` (describes the hardware), `PAR_DEDX_STORAGE_TYPE` and `PAR_MERGER_INTERPOLATION_ERROR_TYPE` (numeric precision, which changes the physics by design). `o2gpu-tune` refuses a tune space holding one of them, `o2gpu-steps` leaves them out of the spaces it writes, and the header rewrite refuses to change them, so they always keep the defaults of `ca`.
+
 ### Finding the steps automatically
 By default (`--tune-spaces auto`) `o2gpu-tune` derives the steps from a kernel trace of `ca`, so they follow O2 when kernels are added, split or rescheduled. Before the first trial it profiles `ca` once with the defaults of the base header, writes the steps to `<output>/tune_spaces` (with that trace, `defaults_times_raw.csv`) and uses the time of that run to estimate the number of trials. A continued run reuses `<output>/tune_spaces`, so it tunes the same steps; delete it to find them again. An output already tuned with other tune spaces is refused. `o2gpu-steps` does the same on its own, to look at the steps before tuning or to try other settings:
 ```bash
@@ -166,7 +179,7 @@ o2gpu-tune --tune-spaces steps_run/tune_spaces --dataset tpc_data_dump --output 
 4. **Names.** A step containing an anchor of `tune_spaces/_step_names.yaml` gets its name (`clusterizer` for `CFClusterizer`, `tracklet` for `TrackletConstructor`). A step of one unit is named after it (`GMMergerTrackFit_def`), variants of one kernel class after the class (`GMMergerHitWeights`), anything else `<first unit>_plus<N>`.
 5. **Entries.** Each unit gets its entry from the tune spaces of `--templates` (default: the bundled ones), e.g. `CFDecodeZSDenseLink` stays at one warp; a kernel without one gets the full block-size range. `PAR` parameters that change a kernel's code are added to the step of that kernel as listed in `tune_spaces/_par_kernels.yaml` (the trace cannot show them).
 
-The tune spaces go to `<output>/tune_spaces` (or `--spaces-out`), each with a comment listing its units and busy time, plus the report `_steps.yaml` with every step, the dropped ones, the overlaps and the kernels that are not units. Running it again replaces the generated files and prints how the steps changed; it refuses a directory with tune spaces it did not write. With `--trace times_raw.csv --parameter-file <run>/baseParams.h` it uses an existing trace of the tuner's profiling (rocprofv2 CSV or nsys JSON lines) instead of running `ca`.
+The tune spaces go to `<output>/tune_spaces` (or `--spaces-out`), each with a comment listing its units and busy time, plus the report `_steps.yaml` with every step, the dropped ones, the overlaps and the kernels that are not units. Running it again replaces the generated files and prints how the steps changed; it refuses a directory with tune spaces it did not write. With `--trace times_raw.csv --parameter-file <run>/baseParams.h` it uses an existing trace of the tuner's profiling (rocprofv3/rocprofv2 CSV or nsys JSON lines) instead of running `ca`.
 
 ## Testing
 The unit tests need no GPU, `ca`, ROOT or profiler: they run on static fixtures and fake backends. Run them from a clean shell, without the O2 environment loaded.
@@ -200,6 +213,8 @@ A successful run ends with `N passed, 8 deselected`; the **deselected** tests ar
 | `test_base_header.py` | base header generated from `ca`'s printout: parsing, links from `GPUParameters.csv` and `_kernel_groups.yaml`, tune spaces checked against it |
 | `test_environment.py` | environment of `ca`: capture, `TUNER_ENV_SETUP` / `TUNER_O2_DIR` / CMake-cache derivation, use for child processes; GPU vendor detection and device queries |
 | `test_step_finder.py` | automatic step finder: units from the header links, grouping by real overlap, busy time, threshold, names, `PAR` attachments, generated tune spaces (also from a real AMD trace), refusal of a study made with another tune space |
+| `test_deterministic.py` | deterministic check: result lines, verdicts, mode detection, the three runs |
+| `test_do_not_tune.py` | parameters never tuned: refused in tune spaces and in the header rewrite |
 | `test_o2_checks.py` | alarm about known O2 bugs of the `ca` build, read from its GPU library, else from the O2 checkout |
 | `test_config.py` | settings: option, else environment variable, else default, resolved when a command starts; `run_config.yaml` |
 

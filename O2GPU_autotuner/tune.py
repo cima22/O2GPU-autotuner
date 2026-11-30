@@ -144,6 +144,14 @@ def load_spaces(tune_space_dir, steps):
             spaces[s] = yaml.safe_load(f)
     return spaces
 
+def check_not_forbidden(spaces):
+    """Raise ValueError if a tune space ({step: space}) holds a parameter of do_not_tune.yaml."""
+    forbidden = config.forbidden_entries(spaces)
+    if forbidden:
+        raise ValueError(f"Tune spaces hold parameters that must not be tuned ({config.DO_NOT_TUNE_FILE}): "
+                         + "; ".join(f"{entry} in {step}.yaml: {reason}" for step, entry, reason in forbidden))
+
+
 def parse_time_budget(time_str):
     """Accepts minutes (30, 30m), hours (1h), hours+minutes (2h30m) or hh:mm (1:30). Returns seconds."""
     time_str = time_str.strip().lower()
@@ -261,6 +269,7 @@ def main(argv=None):
         if not steps:
             raise ValueError(f"No tune space (<step>.yaml) in {tune_space_dir}")
         spaces = load_spaces(tune_space_dir, steps)
+        check_not_forbidden(spaces)
         missing = base_header.missing_names(header_text, spaces)
         if missing:
             raise ValueError(base_header.format_missing(missing, parameter_file))

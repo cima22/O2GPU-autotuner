@@ -1,0 +1,14 @@
+# Parameters the tuner must never tune, whatever the tune spaces say: {tune-space entry name: reason}.
+# Names are as in the tune spaces: PAR_<X> for GPUCA_PAR_<X>, <Kernel> for GPUCA_LB_GPUTPC<Kernel>.
+# o2gpu-tune refuses a tune space holding one, o2gpu-steps leaves them out of the generated spaces, and the header
+# rewrite refuses to change them. They keep the defaults of the base header (those of ca).
+PAR_TPC_MERGER_REBUILD_CONSTRAINED_ROW_MEMORY: >-
+  Selects how the track rebuild of the merger allocates its row memory (0/1/2, 2 host only): a different algorithm
+  and memory layout, not a performance knob of a kernel.
+PAR_AMD_EUS_PER_CU: >-
+  Describes the hardware (execution units per compute unit of the AMD GPU), used to turn minimum blocks into waves per
+  EU: a wrong value gives the compiler a wrong picture of the GPU.
+PAR_DEDX_STORAGE_TYPE: >-
+  Numeric precision of the stored dE/dx: changes the physics output by design.
+PAR_MERGER_INTERPOLATION_ERROR_TYPE: >-
+  Numeric precision of the interpolation errors of the merger: changes the physics output by design.

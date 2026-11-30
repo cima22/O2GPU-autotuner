@@ -26,7 +26,12 @@ def rewrite_header(text, kernels_config):
         blocks_per_sm == 0 drops the second value, None leaves it untouched)
       - "PAR_<NAME>" -> value  (rewrites `#define GPUCA_PAR_<NAME> <value>`)
     Lines that do not match any entry are returned unchanged.
+    Raises ValueError for a parameter of config.do_not_tune().
     """
+    from O2GPU_autotuner import config
+    forbidden = sorted(set(kernels_config) & set(config.do_not_tune()))
+    if forbidden:
+        raise ValueError(f"Refusing to change {', '.join(forbidden)}: listed in {config.DO_NOT_TUNE_FILE}")
     macro_updates = {}
     kernel_updates = {}
     for key, value in kernels_config.items():
@@ -79,10 +84,16 @@ def _finalize_trace(df):
 
 
 def parse_amd_trace(path):
-    """rocprofv2 --hip-activity hcc_ops trace (CSV) -> normalized kernel table."""
+    """AMD kernel trace (CSV) -> normalized kernel table: rocprofv3 --kernel-trace (Kernel_Name, Start_Timestamp,
+    End_Timestamp) or rocprofv2 --hip-activity hcc_ops (Operation, Kernel_Name, Start_Timestamp, Stop_Timestamp)."""
     stats = pd.read_csv(path)
-    stats = stats[stats["Operation"] == "KernelExecution"]
-    stats = stats.rename(columns={"Start_Timestamp": "StartNs", "Stop_Timestamp": "EndNs"})
+    if "Operation" in stats.columns:                        # rocprofv2: copies and kernels
+        stats = stats[stats["Operation"] == "KernelExecution"]
+        stats = stats.rename(columns={"Start_Timestamp": "StartNs", "Stop_Timestamp": "EndNs"})
+    else:                                                   # rocprofv3: kernel dispatches only
+        if "Kind" in stats.columns:
+            stats = stats[stats["Kind"] == "KERNEL_DISPATCH"]
+        stats = stats.rename(columns={"Start_Timestamp": "StartNs", "End_Timestamp": "EndNs"})
     return _finalize_trace(stats)
 
 
@@ -114,10 +125,11 @@ def parse_nvidia_trace(path):
 
 
 def split_events(trace, last_kernel=LAST_KERNEL):
-    """Split a kernel table into per-event views, each ending with `last_kernel`.
-    Kernels after the last delimiter form a final view; empty views are dropped."""
+    """Split a kernel table into per-event views, each ending with `last_kernel` (matched on the krnl_ name, so a
+    profiler that adds a signature or suffix to the names still splits). Kernels after the last delimiter form a
+    final view; empty views are dropped."""
     ordered = trace.sort_values(by="StartNs").reset_index(drop=True)
-    indices = ordered.index[ordered["Kernel_Name"] == last_kernel].tolist()
+    indices = ordered.index[ordered["Kernel_Name"].map(kernel_id) == last_kernel].tolist()
     boundaries = [-1] + indices + [len(ordered)]
     views = []
     for i in range(len(boundaries) - 1):

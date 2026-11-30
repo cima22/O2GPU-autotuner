@@ -21,6 +21,7 @@ GPU_VAR = "TUNER_GPU"
 DEFAULT_WORKDIR = os.path.join(PACKAGE_DIR, "..", "..", "standalone")
 DEFAULT_TUNE_SPACE_DIR = os.path.join(PACKAGE_DIR, "tune_spaces")
 RUN_CONFIG = "run_config.yaml"
+DO_NOT_TUNE_FILE = os.path.join(PACKAGE_DIR, "do_not_tune.yaml")
 LOG_DIR = "logs"                          # <output>/logs: every log of a run
 
 
@@ -29,6 +30,19 @@ def setting(cli_value, var, default=None):
     if cli_value is not None:
         return cli_value
     return os.environ.get(var) or default
+
+
+def do_not_tune(path=None):
+    """{tune-space entry name: reason} of the parameters never tuned (do_not_tune.yaml)."""
+    with open(path or DO_NOT_TUNE_FILE) as f:
+        return {str(k): str(v).strip() for k, v in (yaml.safe_load(f) or {}).items()}
+
+
+def forbidden_entries(spaces, forbidden=None):
+    """[(step, entry, reason)] of the entries of `spaces` ({step: tune space}) that must not be tuned."""
+    forbidden = do_not_tune() if forbidden is None else forbidden
+    return [(step, entry, forbidden[entry]) for step, space in spaces.items() for entry in (space or {})
+            if entry in forbidden]
 
 
 def log_dir(output_dir):

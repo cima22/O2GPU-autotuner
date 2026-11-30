@@ -81,8 +81,13 @@ class BenchmarkBackend:
                                "Pass --backend amd or --backend nvidia to set it explicitly.")
         self.warpSize, self.GPUlimits = BenchmarkBackend.device_limits(self.backend, self.env, self.gpu or 0)
         if self.backend == "amd":
-            self.profiler = "rocprofv2"
-            self.profiler_options = ["--hip-activity",  "-o", "times_raw", "-d", self.output_folder]
+            # ROCm >= 7 ships only rocprofv3; rocprofv2 for older ROCm. Both end as <output>/times_raw.csv.
+            self.profiler = "rocprofv3" if self._which("rocprofv3", self.env) or not self._which("rocprofv2", self.env) else "rocprofv2"
+            if self.profiler == "rocprofv3":
+                self.profiler_options = ["--kernel-trace", "--output-format", "csv", "-d", self.output_folder,
+                                         "-o", "times_raw", "--"]
+            else:
+                self.profiler_options = ["--hip-activity", "-o", "times_raw", "-d", self.output_folder]
             self.gpu_lang = "HIP"
             self._get_df_from_raw = self._AMD_get_df_from_raw
             self.detectFailingKernels = self._AMD_detectFailingKernels
@@ -103,29 +108,34 @@ class BenchmarkBackend:
         return shutil.which(program, path=(env or os.environ).get("PATH"))
 
     PCI_VENDORS = {"0x10de": "nvidia", "0x1002": "amd"}
+    GPU_PCI_CLASSES = ("0x03", "0x12")      # display controllers, processing accelerators
 
     @staticmethod
-    def _vendors_from_sysfs(drm_root="/sys/class/drm"):
-        """GPU vendors from the PCI vendor ids of the DRM devices. Needs no external program, so no environment."""
-        vendors = set()
-        for vfile in glob.glob(os.path.join(drm_root, "card*", "device", "vendor")):
-            try:
-                with open(vfile) as f:
-                    vendor = BenchmarkBackend.PCI_VENDORS.get(f.read().strip().lower())
-            except OSError:
-                continue
-            if vendor:
-                vendors.add(vendor)
-        return vendors
+    def _read_id(path):
+        try:
+            with open(path) as f:
+                return f.read().strip().lower()
+        except OSError:
+            return ""
+
+    @staticmethod
+    def _vendors_from_sysfs(drm_root="/sys/class/drm", pci_root="/sys/bus/pci/devices"):
+        """GPU vendors from the PCI vendor ids of the DRM devices and of the PCI display / accelerator devices (found
+        even if no DRM node is set up for them). Needs no external program, so no environment."""
+        ids = [BenchmarkBackend._read_id(v) for v in glob.glob(os.path.join(drm_root, "card*", "device", "vendor"))]
+        for device in glob.glob(os.path.join(pci_root, "*")):
+            if BenchmarkBackend._read_id(os.path.join(device, "class")).startswith(BenchmarkBackend.GPU_PCI_CLASSES):
+                ids.append(BenchmarkBackend._read_id(os.path.join(device, "vendor")))
+        return {BenchmarkBackend.PCI_VENDORS[i] for i in ids if i in BenchmarkBackend.PCI_VENDORS}
 
     @staticmethod
     def _vendor_from_smi(env=None):
         """The vendor whose management tool (nvidia-smi, rocm-smi) runs successfully in `env`, else None."""
-        for vendor, tool in (("nvidia", "nvidia-smi"), ("amd", "rocm-smi")):
+        for vendor, tool, args in (("nvidia", "nvidia-smi", []), ("amd", "rocm-smi", []), ("amd", "amd-smi", ["list"])):
             if not BenchmarkBackend._which(tool, env):
                 continue
             try:
-                subprocess.run([tool], capture_output=True, text=True, check=True, env=env, timeout=120)
+                subprocess.run([tool, *args], capture_output=True, text=True, check=True, env=env, timeout=120)
                 return vendor
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
                 where = "the prepared environment" if env is not None else "the tuner's environment"
@@ -133,17 +143,20 @@ class BenchmarkBackend:
         return None
 
     @staticmethod
-    def _detect_GPUs_vendor(debug=False, env=None, drm_root="/sys/class/drm"):
-        """The GPU vendor: from sysfs when unambiguous, else from nvidia-smi / rocm-smi. Those are system tools, so they
-        run in this process' environment first and only then in `env` (the prepared ALICE environment, where rocm-smi,
-        a Python script, would run with ALICE's python3)."""
-        vendors = BenchmarkBackend._vendors_from_sysfs(drm_root)
+    def _detect_GPUs_vendor(debug=False, env=None, drm_root="/sys/class/drm", pci_root="/sys/bus/pci/devices"):
+        """The GPU vendor: from sysfs when unambiguous, else from nvidia-smi / rocm-smi / amd-smi. Those are system
+        tools, so they run in this process' environment first and only then in `env` (the prepared ALICE environment,
+        where rocm-smi, a Python script, would run with ALICE's python3)."""
+        vendors = BenchmarkBackend._vendors_from_sysfs(drm_root, pci_root)
         if len(vendors) == 1:
             vendor = vendors.pop()
         else:
             vendor = BenchmarkBackend._vendor_from_smi(None)
             if vendor is None and env is not None:
                 vendor = BenchmarkBackend._vendor_from_smi(env)
+            if vendor is None:
+                print(f"[WARN] GPU vendor: sysfs shows {', '.join(sorted(vendors)) or 'no AMD or NVIDIA GPU'} "
+                      f"({drm_root}, {pci_root}), and no nvidia-smi, rocm-smi or amd-smi ran successfully.")
         if debug and vendor:
             print(f"Detected {vendor.upper()} GPU(s)")
         return vendor
@@ -278,6 +291,16 @@ class BenchmarkBackend:
         self._postprocess_profiler_output()
 
     def _postprocess_profiler_output(self):
+        if self.backend == "amd" and self.profiler == "rocprofv3":
+            trace = os.path.join(self.output_folder, "times_raw.csv")
+            written = os.path.join(self.output_folder, "times_raw_kernel_trace.csv")
+            if not os.path.isfile(written):      # another output layout: take the newest kernel trace below the folder
+                found = glob.glob(os.path.join(self.output_folder, "**", "*kernel_trace.csv"), recursive=True)
+                written = max(found, key=os.path.getmtime) if found else None
+            if written is None:
+                raise RuntimeError(f"rocprofv3 wrote no kernel trace (*kernel_trace.csv) below {self.output_folder}")
+            os.replace(written, trace)
+            return
         if self.backend == "amd":
             if os.path.isfile(os.path.join(self.output_folder, 'hip_api_trace_times_raw.csv')):
                 os.remove(os.path.join(self.output_folder, 'hip_api_trace_times_raw.csv'))

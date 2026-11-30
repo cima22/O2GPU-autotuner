@@ -1,6 +1,7 @@
 import os
 import csv
 import shutil
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -278,3 +279,69 @@ def test_main_failing_env_setup_stops_early(make_workdir, tmp_path, monkeypatch,
     assert code == 1
     out = capsys.readouterr().out
     assert "Environment setup failed" in out and "broken" in out
+
+
+# ---------------------------------------------------------------- deterministic check
+
+def det_build(tmp_path):
+    det = tmp_path / "det"
+    (det / "events" / "ds").mkdir(parents=True)
+    (det / "ca").write_text("")
+    return det
+
+
+class DetBackend(FakeBackend):
+    """FakeBackend that also answers the deterministic runs with `tracks` per parameter dump."""
+    def __init__(self, tracks):
+        super().__init__()
+        self.tracks, self.ca_dir, self.env, self.commands = tracks, None, None, []
+
+    def _ca(self, *args):
+        return ["ca", *args]
+
+    def _events_options(self, dataset):
+        return ["-e", dataset]
+
+    def _rtc_cache_options(self):
+        return []
+
+    def _run_and_log(self, cmd, global_log_path, run_log_path=None, timeout=None, env=None, cwd=None):
+        self.commands.append(cmd)
+        dump = os.path.basename(cmd[cmd.index("--RTCTECHloadLaunchBoundsFromFile") + 1])
+        Path(run_log_path).write_text("GPU Deterministic Reconstruction is enabled\nProcessing Event 0\n"
+                                      f"Output Tracks (GPU): {self.tracks[dump]} - Clusters: 1 / 2\nDebug hash: h\n")
+
+
+@pytest.mark.parametrize("optimized_tracks, code, verdict", [(296602, 0, "identical"), (364662, 1, "different")])
+def test_deterministic_only(make_workdir, tmp_path, capsys, optimized_tracks, code, verdict):
+    workdir, _ = make_workdir(tmp_path)
+    det = det_build(tmp_path)
+    main_be = FakeBackend()
+    det_be = DetBackend({"deterministic_default.par": 296602, "deterministic_optimized.par": optimized_tracks})
+
+    def factory(out, ca_dir=None, **kwargs):
+        if ca_dir == str(det):
+            det_be.ca_dir = ca_dir
+            return det_be
+        return main_be
+
+    assert analyze.main([str(workdir), "--deterministic-only", "--deterministic-workdir", str(det)],
+                        backend_factory=factory) == code
+    assert not [c for c in main_be.calls if c[0] == "get_sync_wall_times"]      # no timing validation
+    assert len(det_be.commands) == 3
+    summary = yaml.safe_load((workdir / "deterministic_summary.yaml").read_text())
+    assert summary["verdict"] == verdict and summary["build"] == str(det)
+    assert (workdir / "logs" / "deterministic_default_repeat.log").exists()
+
+
+def test_deterministic_only_needs_a_build(make_workdir, tmp_path):
+    workdir, _ = make_workdir(tmp_path)
+    with pytest.raises(SystemExit):
+        analyze.parse_args([str(workdir), "--deterministic-only"])
+
+
+def test_deterministic_build_without_ca(make_workdir, tmp_path, capsys):
+    workdir, _ = make_workdir(tmp_path)
+    assert analyze.main([str(workdir), "--deterministic-only", "--deterministic-workdir", str(tmp_path / "none")],
+                        backend_factory=lambda out, **kwargs: FakeBackend()) == 1
+    assert "No ca in the deterministic build" in capsys.readouterr().out

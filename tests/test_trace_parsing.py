@@ -84,3 +84,38 @@ def test_nvidia_empty_export(tmp_path):
     empty.write_text('{"table": "TARGET_INFO_GPU", "id": 0}\n')
     df = parse_nvidia_trace(empty)
     assert df.empty and list(df.columns) == TRACE_COLUMNS
+
+
+# ---------------------------------------------------------------- AMD rocprofv3 (ROCm >= 7: no rocprofv2)
+
+ROCPROFV3_COLUMNS = ["Guid", "Kind", "Agent_Id", "Queue_Id", "Stream_Id", "Thread_Id", "Dispatch_Id", "Kernel_Id",
+                     "Kernel_Name", "Correlation_Id", "Start_Timestamp", "End_Timestamp", "LDS_Block_Size",
+                     "Scratch_Size", "VGPR_Count", "Accum_VGPR_Count", "SGPR_Count", "Workgroup_Size_X",
+                     "Workgroup_Size_Y", "Workgroup_Size_Z", "Grid_Size_X", "Grid_Size_Y", "Grid_Size_Z"]
+
+
+def as_rocprofv3(src, dst):
+    """The kernels of a rocprofv2 hcc_ops trace in the layout of rocprofv3 --kernel-trace --output-format csv."""
+    with open(src, newline="") as f:
+        rows = [r for r in csv.DictReader(f) if r["Operation"] == "KernelExecution"]
+    with open(dst, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=ROCPROFV3_COLUMNS)
+        w.writeheader()
+        for i, r in enumerate(rows):
+            w.writerow({**{c: 0 for c in ROCPROFV3_COLUMNS}, "Kind": "KERNEL_DISPATCH", "Kernel_Name": r["Kernel_Name"],
+                        "Dispatch_Id": i, "Correlation_Id": r["Correlation_ID"],
+                        "Start_Timestamp": r["Start_Timestamp"], "End_Timestamp": r["Stop_Timestamp"]})
+    return dst
+
+
+def test_rocprofv3_trace_gives_the_same_table(tmp_path):
+    v3 = parse_amd_trace(as_rocprofv3(AMD_TRACE, tmp_path / "times_raw.csv"))
+    v2 = parse_amd_trace(AMD_TRACE)
+    assert v3.equals(v2)
+    assert len(split_events(v3)) == len(split_events(v2)) == 3
+
+
+def test_events_split_when_the_profiler_decorates_kernel_names(tmp_path):
+    df = parse_amd_trace(AMD_TRACE)
+    df["Kernel_Name"] = df["Kernel_Name"].map(lambda n: f"{n}.kd" if n.startswith("krnl_") else n)
+    assert len(split_events(df)) == 3

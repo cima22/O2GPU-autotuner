@@ -193,6 +193,23 @@ def test_par_is_added_to_the_step_of_its_kernel():
     assert any("PAR_R" in n and "not in the trace" in n for n in result.notes)
 
 
+
+def test_forbidden_par_is_not_attached():
+    result = sf.find_steps(events_of([("A", 0, 10), ("B", 5, 15)]), par_units={"PAR_P": "B"},
+                           forbidden={"PAR_P": "why"})
+    assert all(s.pars == [] for s in result.steps)
+    assert any("PAR_P" in n and "must not be tuned" in n for n in result.notes)
+
+
+def test_forbidden_unit_is_left_out_of_the_space_and_an_empty_step_is_not_written(tmp_path):
+    result = sf.find_steps(events_of([("A", 0, 10), ("C", 5, 15), ("E", 20, 30)]))
+    forbidden = {"C": "why", "E": "why"}
+    written = sf.write_steps(str(tmp_path), result, {}, ["trace"], 0.01, 0.01, forbidden=forbidden)
+    spaces = {name: yaml.safe_load(open(path)) for name, path in written.items()}
+    assert list(spaces) == ["A_plus1"] and list(spaces["A_plus1"]) == ["A"]
+    assert any("Step E has nothing to tune" in n for n in result.notes)
+
+
 # ---------------------------------------------------------------- tune spaces
 
 TEMPLATES = {"A": {"block_size": {"type": "values", "values": [64, 128]}}, "PAR_P": {"type": "values", "values": [0, 1]}}

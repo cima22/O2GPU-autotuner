@@ -12,7 +12,7 @@ from optuna.study import get_all_study_summaries
 from scipy import stats as sps
 
 from O2GPU_autotuner.benchmark_backend.benchmarkBackend import BenchmarkBackend
-from O2GPU_autotuner import config, environment, o2_checks
+from O2GPU_autotuner import config, deterministic, environment, o2_checks, tune
 from O2GPU_autotuner.step_tuner import BASELINE_ATTR
 
 DEFAULT = "default"
@@ -231,6 +231,40 @@ def write_validation(workdir, rows, comparison):
     with open(os.path.join(workdir, "validation_summary.yaml"), "w") as f:
         yaml.safe_dump({k: (v.item() if hasattr(v, "item") else v) for k, v in comparison.as_dict().items()}, f, sort_keys=False)
 
+DETERMINISTIC_WORKDIR_VAR = "TUNER_DETERMINISTIC_WORKDIR"
+
+
+def run_deterministic_check(det_dir, workdir, run_config, param_file, tuned_config, env, gpu, backend_factory,
+                            counts_only=False):
+    """Run the deterministic check (see O2GPU_autotuner/deterministic.py) with the ca of `det_dir`, a standalone build
+    compiled with GPUCA_DETERMINISTIC_MODE=GPU: the base header and the tuned configuration, dumped with that build.
+    Writes deterministic_summary.yaml. Returns the Result."""
+    if not os.path.isfile(os.path.join(det_dir, "ca")):
+        raise ValueError(f"No ca in the deterministic build directory {det_dir}")
+    tune.check_dataset(det_dir, run_config["dataset"])
+    o2_checks.warn_about_bugs(det_dir, environment.find_o2_dir(det_dir), run_config.get("backend"))
+    backend = backend_factory(workdir, backend=str(run_config["backend"]), num_runs=1, env=env, ca_dir=det_dir, gpu=gpu)
+    backend.dataset = run_config["dataset"]
+    backend.num_events = run_config["nEvents"]
+    scratch = os.path.join(workdir, "work")
+    os.makedirs(scratch, exist_ok=True)
+    dumps = {DEFAULT: os.path.join(scratch, "deterministic_default.par"),
+             OPTIMIZED: os.path.join(scratch, "deterministic_optimized.par")}
+    backend.update_param_file({}, param_file, dump_path=dumps[DEFAULT])          # dumped with this build's headers
+    backend.update_param_file(tuned_config, param_file, dump_path=dumps[OPTIMIZED])
+    lines = deterministic.run_checks(backend, dumps, config.log_dir(workdir), counts_only=counts_only)
+    result = deterministic.compare(lines)
+    print()
+    print(deterministic.format_report(result, det_dir))
+    summary = os.path.join(workdir, "deterministic_summary.yaml")
+    with open(summary, "w") as f:
+        yaml.safe_dump({"build": det_dir, "verdict": result.verdict, "compared_with": result.compared_with,
+                        "differences": [list(d) for d in result.differences], "results": result.lines}, f,
+                       sort_keys=False)
+    print(f"[INFO] Deterministic check: {summary}\n")
+    return result
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Extract best configs from Optuna studies, write param and header files, and validate them against the defaults.")
     parser.add_argument("directory", help="Tuning directory")
@@ -249,7 +283,19 @@ def parse_args(argv=None):
                         help="Shell snippet preparing the environment for ca/root, or 'none' (default: the one "
                              "used by o2gpu-tune, saved in run_config.yaml; for older runs the same automatic "
                              f"choice as o2gpu-tune: ${environment.ENV_VAR}, ${environment.O2_DIR_VAR}, CMake cache)")
+    parser.add_argument("--deterministic-workdir", default=None,
+                        help="Standalone build compiled with GPUCA_DETERMINISTIC_MODE=GPU: also check that the tuned "
+                             "parameters give exactly the results of the defaults there "
+                             f"(default: ${DETERMINISTIC_WORKDIR_VAR}, else no check)")
+    parser.add_argument("--deterministic-only", action="store_true",
+                        help="Only the deterministic check, without the timing validation")
+    parser.add_argument("--deterministic-counts-only", action="store_true",
+                        help="Compare only the cluster and track counts, not the hash of the output dump (for an O2 "
+                             "without the --PROCdebugDumpFinal option)")
     args = parser.parse_args(argv)
+    args.deterministic_workdir = config.setting(args.deterministic_workdir, DETERMINISTIC_WORKDIR_VAR)
+    if args.deterministic_only and not args.deterministic_workdir:
+        parser.error(f"--deterministic-only needs --deterministic-workdir (or ${DETERMINISTIC_WORKDIR_VAR})")
     if args.repeats < 1:
         parser.error("--repeats must be >= 1")
     if args.warmup < 0:
@@ -308,18 +354,32 @@ def main(argv=None, backend_factory=BenchmarkBackend):
         print(f"[INFO] Parameter file written to: {header_path}")
         print(f"[INFO] Dump written to: {dumps[OPTIMIZED]}")
 
-        print(f"\n[INFO] Validating: {args.warmup} warm-up + {args.repeats} interleaved rounds per configuration")
-        samples, rows = measure_interleaved(backend, dumps, args.repeats, warmup=args.warmup)
-        comparison = compare(samples[DEFAULT], samples[OPTIMIZED], confidence=args.confidence)
-        write_validation(workdir, rows, comparison)
-        print()
-        print(format_report(comparison))
-        print(f"[INFO] Raw samples: {os.path.join(workdir, 'validation_samples.csv')}")
-        print(f"[INFO] Summary:     {os.path.join(workdir, 'validation_summary.yaml')}\n")
-        return 1 if comparison.verdict == SLOWDOWN else 0
+        code = 0
+        if not args.deterministic_only:
+            print(f"\n[INFO] Validating: {args.warmup} warm-up + {args.repeats} interleaved rounds per configuration")
+            samples, rows = measure_interleaved(backend, dumps, args.repeats, warmup=args.warmup)
+            comparison = compare(samples[DEFAULT], samples[OPTIMIZED], confidence=args.confidence)
+            write_validation(workdir, rows, comparison)
+            print()
+            print(format_report(comparison))
+            print(f"[INFO] Raw samples: {os.path.join(workdir, 'validation_samples.csv')}")
+            print(f"[INFO] Summary:     {os.path.join(workdir, 'validation_summary.yaml')}\n")
+            code = 1 if comparison.verdict == SLOWDOWN else 0
     except Exception as e:
         print(f"[ERROR] Failed to test optimised configuration: {e}")
         return 1
+    if args.deterministic_workdir:
+        det_dir = os.path.realpath(os.path.expanduser(args.deterministic_workdir))
+        print(f"\n========== DETERMINISTIC CHECK ({det_dir}) ==========\n")
+        try:
+            result = run_deterministic_check(det_dir, workdir, run_config, param_file, reshaped_config, child_env,
+                                             gpu, backend_factory, counts_only=args.deterministic_counts_only)
+        except Exception as e:
+            print(f"[ERROR] Deterministic check failed: {e}")
+            return 1
+        if result.verdict != deterministic.IDENTICAL:
+            code = 1
+    return code
 
 
 if __name__ == "__main__":

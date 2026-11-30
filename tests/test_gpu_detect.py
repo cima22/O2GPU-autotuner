@@ -18,7 +18,7 @@ from O2GPU_autotuner.benchmark_backend.benchmarkBackend import BenchmarkBackend
 
 pytestmark = pytest.mark.gpu
 
-TOOLS = ["python3", "nvidia-smi", "rocm-smi", "rocminfo", "hipcc", "nvcc", "rocprofv2", "nsys", "root"]
+TOOLS = ["python3", "nvidia-smi", "rocm-smi", "amd-smi", "rocminfo", "hipcc", "nvcc", "rocprofv3", "rocprofv2", "nsys", "root"]
 
 
 @pytest.fixture(scope="module")
@@ -111,7 +111,10 @@ def test_device_limits(vendor, prepared_env, capsys):
 
 
 def test_profiler(vendor, prepared_env):
-    profiler = "nsys" if vendor == "nvidia" else "rocprofv2"
+    import shutil
+    path = prepared_env.get("PATH")
+    profiler = "nsys" if vendor == "nvidia" else ("rocprofv3" if shutil.which("rocprofv3", path=path)
+                                                 or not shutil.which("rocprofv2", path=path) else "rocprofv2")
     ok, out = run([profiler, "--version"], prepared_env)
     print(f"\n[profiler] {profiler}: {out[-1] if out else ''}")
     assert ok, f"{profiler} --version failed in the prepared environment: {out[-3:]}"
