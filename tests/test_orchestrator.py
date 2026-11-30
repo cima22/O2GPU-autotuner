@@ -230,5 +230,5 @@ def test_failing_kernel_set_by_par_marks_its_step_without_cap(tmp_path):
 def test_steps_are_timed_on_their_kernels(tmp_path):
     orch, tuners, be = linked_setup(tmp_path)
     orch.run_iteration()
-    timed = {c[1]: c[2] for c in be.calls if c[0] == "compute_step_mean_time"}
-    assert timed == {n: list(t.kernels) for n, t in tuners.items()}
+    timed = [c[1] for c in be.calls if c[0] == "busy_times_ms"]
+    assert sorted(timed) == sorted(list(t.kernels) for t in tuners.values())

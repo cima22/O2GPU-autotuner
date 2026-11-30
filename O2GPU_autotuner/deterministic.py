@@ -98,13 +98,10 @@ def run_checks(backend, dumps, log_dir, counts_only=False, timeout=None):
     lines = {}
     for run, parameters in RUNS:
         log = os.path.join(log_dir, f"deterministic_{run}.log")
-        command = backend._ca(*backend._events_options(backend.dataset), "--RTCenable", "1",
-                              *backend._rtc_cache_options(), "--RTCTECHloadLaunchBoundsFromFile", dumps[parameters],
-                              *OPTIONS, *([] if counts_only else DUMP_OPTIONS))
         print(f"[INFO] Deterministic run '{run}' ({parameters} parameters): output in {log}")
         try:
-            backend._run_and_log(command, os.path.join(log_dir, "deterministic.log"), run_log_path=log,
-                                 timeout=timeout, env=backend.env, cwd=backend.ca_dir)
+            backend.run_ca(dumps[parameters], *OPTIONS, *([] if counts_only else DUMP_OPTIONS), log=log, timeout=timeout,
+                           global_log=os.path.join(log_dir, "deterministic.log"))
         except (RuntimeError, TimeoutError) as e:
             with open(log, errors="replace") as f:
                 output = f.read()

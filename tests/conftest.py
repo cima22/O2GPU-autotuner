@@ -23,7 +23,7 @@ class FakeBackend:
       rtc_plan     list consumed by rtc(): an exception instance raises, None succeeds
       bench_fail   profile_benchmark() raises RuntimeError
       detect       set returned by detectFailingKernels()
-      step_value   value returned by compute_step_mean_time()
+      step_value   busy time returned by busy_times_ms() for any kernels
       wall_times   {dump_path: [array, array, ...]} consumed by get_sync_wall_times()
     Every call is recorded in `calls`.
     """
@@ -67,11 +67,11 @@ class FakeBackend:
         if self.bench_fail:
             raise RuntimeError("Benchmark crashed with return code 139")
 
-    def compute_step_mean_time(self, step_name, kernels_config, dataset=None, write_to_csv=True, kernel_names=None):
-        self.calls.append(("compute_step_mean_time", step_name, list(kernel_names) if kernel_names is not None else None))
-        return self.step_value, 0.0
+    def busy_times_ms(self, kernel_names):
+        self.calls.append(("busy_times_ms", list(kernel_names)))
+        return np.array([self.step_value])
 
-    def get_sync_wall_times(self, dump=None, dataset=None):
+    def get_sync_wall_times(self, dump=None):
         self.calls.append(("get_sync_wall_times", dump))
         queue = self.wall_times.get(dump)
         if not queue:

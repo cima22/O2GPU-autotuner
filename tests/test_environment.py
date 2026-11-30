@@ -6,8 +6,8 @@ import subprocess
 
 import pytest
 
-from O2GPU_autotuner import environment
-from O2GPU_autotuner.benchmark_backend.benchmarkBackend import BenchmarkBackend
+from O2GPU_autotuner import environment, gpu
+from O2GPU_autotuner.benchmark_backend.benchmarkBackend import BenchmarkBackend, run_and_log
 
 
 @pytest.fixture
@@ -125,7 +125,7 @@ def test_load_env_with_setup(setup_script, capsys):
 def test_run_and_log_uses_given_env(tmp_path):
     log = tmp_path / "global.log"
     env = {"PATH": os.environ["PATH"], "O2GPU_TEST_FOO": "from-setup"}
-    BenchmarkBackend._run_and_log(["bash", "-c", "echo FOO=$O2GPU_TEST_FOO PYHOME=${PYTHONHOME:-unset}"],
+    run_and_log(["bash", "-c", "echo FOO=$O2GPU_TEST_FOO PYHOME=${PYTHONHOME:-unset}"],
                                   str(log), str(tmp_path / "run.log"), env=env)
     assert "FOO=from-setup PYHOME=unset" in log.read_text()
 
@@ -133,14 +133,14 @@ def test_run_and_log_uses_given_env(tmp_path):
 def test_run_and_log_without_env_inherits(tmp_path, monkeypatch):
     monkeypatch.setenv("O2GPU_TEST_FOO", "from-parent")
     log = tmp_path / "global.log"
-    BenchmarkBackend._run_and_log(["bash", "-c", "echo FOO=$O2GPU_TEST_FOO"], str(log), str(tmp_path / "run.log"))
+    run_and_log(["bash", "-c", "echo FOO=$O2GPU_TEST_FOO"], str(log), str(tmp_path / "run.log"))
     assert "FOO=from-parent" in log.read_text()
 
 
 def test_run_and_log_failure_keeps_output(tmp_path):
     log = tmp_path / "global.log"
     with pytest.raises(RuntimeError, match="return code 3"):
-        BenchmarkBackend._run_and_log(["bash", "-c", "echo before-crash; exit 3"], str(log), str(tmp_path / "run.log"))
+        run_and_log(["bash", "-c", "echo before-crash; exit 3"], str(log), str(tmp_path / "run.log"))
     assert "before-crash" in log.read_text() and "Benchmark crashed" in log.read_text()
 
 
@@ -150,10 +150,10 @@ def test_vendor_from_smi_searches_env_path(tmp_path):
     executable(tools / "rocm-smi")
     empty = tmp_path / "empty"
     empty.mkdir()
-    assert BenchmarkBackend._vendor_from_smi(env={"PATH": str(tools)}) == "amd"
+    assert gpu.vendor_from_smi(env={"PATH": str(tools)}) == "amd"
     executable(tools / "nvidia-smi")
-    assert BenchmarkBackend._vendor_from_smi(env={"PATH": str(tools)}) == "nvidia"
-    assert BenchmarkBackend._vendor_from_smi(env={"PATH": str(empty)}) is None
+    assert gpu.vendor_from_smi(env={"PATH": str(tools)}) == "nvidia"
+    assert gpu.vendor_from_smi(env={"PATH": str(empty)}) is None
 
 
 def test_vendor_from_smi_reports_failing_tool(tmp_path, capsys):
@@ -162,7 +162,7 @@ def test_vendor_from_smi_reports_failing_tool(tmp_path, capsys):
     tools = tmp_path / "bin"
     tools.mkdir()
     executable(tools / "rocm-smi", "#!/bin/sh\necho 'Fatal Python error: init_fs_encoding' >&2; exit 1\n")
-    assert BenchmarkBackend._vendor_from_smi(env={"PATH": str(tools)}) is None
+    assert gpu.vendor_from_smi(env={"PATH": str(tools)}) is None
     out = capsys.readouterr().out
     assert "rocm-smi found but failed in the prepared environment" in out and "init_fs_encoding" in out
 
@@ -187,28 +187,28 @@ def fake_pci(root, *devices):
 
 def test_vendors_from_sysfs(tmp_path):
     nopci = str(tmp_path / "nopci")
-    assert BenchmarkBackend._vendors_from_sysfs(fake_drm(tmp_path / "a", "0x1002", "0x1002", "0x1a03"), nopci) == {"amd"}
-    assert BenchmarkBackend._vendors_from_sysfs(fake_drm(tmp_path / "n", "0x10de"), nopci) == {"nvidia"}
-    assert BenchmarkBackend._vendors_from_sysfs(str(tmp_path / "missing"), nopci) == set()
+    assert gpu.vendors_from_sysfs(fake_drm(tmp_path / "a", "0x1002", "0x1002", "0x1a03"), nopci) == {"amd"}
+    assert gpu.vendors_from_sysfs(fake_drm(tmp_path / "n", "0x10de"), nopci) == {"nvidia"}
+    assert gpu.vendors_from_sysfs(str(tmp_path / "missing"), nopci) == set()
 
 
 def test_vendors_from_pci_without_drm_nodes(tmp_path):
     # Regression (epn035 on Alma 10): no vendor from /sys/class/drm, and the ROCm of alidist has no rocm-smi.
     pci = fake_pci(tmp_path / "pci", ("0x038000", "0x1002"), ("0x030000", "0x1a03"), ("0x020000", "0x10de"))
-    assert BenchmarkBackend._vendors_from_sysfs(str(tmp_path / "nodrm"), pci) == {"amd"}   # a NIC is not a GPU
-    assert BenchmarkBackend._vendors_from_sysfs(str(tmp_path / "nodrm"), fake_pci(tmp_path / "acc", ("0x120000", "0x10de"))) == {"nvidia"}
+    assert gpu.vendors_from_sysfs(str(tmp_path / "nodrm"), pci) == {"amd"}   # a NIC is not a GPU
+    assert gpu.vendors_from_sysfs(str(tmp_path / "nodrm"), fake_pci(tmp_path / "acc", ("0x120000", "0x10de"))) == {"nvidia"}
 
 
 def test_amd_smi_is_a_fallback(tmp_path, capsys):
     tools = tmp_path / "bin"
     tools.mkdir()
     executable(tools / "amd-smi", '#!/bin/sh\n[ "$1" = list ] || exit 2\n')
-    assert BenchmarkBackend._vendor_from_smi(env={"PATH": str(tools)}) == "amd"
+    assert gpu.vendor_from_smi(env={"PATH": str(tools)}) == "amd"
 
 
 def test_failed_detection_says_what_it_saw(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
-    assert BenchmarkBackend._detect_GPUs_vendor(env={"PATH": str(tmp_path / "nothing")}, drm_root=str(tmp_path / "d"),
+    assert gpu.detect_vendor(env={"PATH": str(tmp_path / "nothing")}, drm_root=str(tmp_path / "d"),
                                                 pci_root=str(tmp_path / "p")) is None
     assert "no AMD or NVIDIA GPU" in capsys.readouterr().out
 
@@ -219,7 +219,7 @@ def test_detection_prefers_sysfs_over_broken_smi(tmp_path, monkeypatch):
     executable(tools / "rocm-smi", "#!/bin/sh\nexit 1\n")
     monkeypatch.setenv("PATH", str(tools))
     drm = fake_drm(tmp_path / "drm", "0x1002")
-    assert BenchmarkBackend._detect_GPUs_vendor(env={"PATH": str(tools)}, drm_root=drm, pci_root=str(tmp_path / "nopci")) == "amd"
+    assert gpu.detect_vendor(env={"PATH": str(tools)}, drm_root=drm, pci_root=str(tmp_path / "nopci")) == "amd"
 
 
 def test_detection_tries_own_environment_before_prepared_one(tmp_path, monkeypatch):
@@ -230,15 +230,15 @@ def test_detection_tries_own_environment_before_prepared_one(tmp_path, monkeypat
     executable(prepared / "rocm-smi", "#!/bin/sh\nexit 1\n")      # breaks with ALICE's python3
     monkeypatch.setenv("PATH", str(system))
     nodrm = str(tmp_path / "nodrm")
-    assert BenchmarkBackend._detect_GPUs_vendor(env={"PATH": str(prepared)}, drm_root=nodrm, pci_root=nodrm) == "amd"
+    assert gpu.detect_vendor(env={"PATH": str(prepared)}, drm_root=nodrm, pci_root=nodrm) == "amd"
     monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
     executable(prepared / "nvidia-smi")
-    assert BenchmarkBackend._detect_GPUs_vendor(env={"PATH": str(prepared)}, drm_root=nodrm, pci_root=nodrm) == "nvidia"
-    assert BenchmarkBackend._detect_GPUs_vendor(env={"PATH": str(tmp_path / "nothing")}, drm_root=nodrm, pci_root=nodrm) is None
+    assert gpu.detect_vendor(env={"PATH": str(prepared)}, drm_root=nodrm, pci_root=nodrm) == "nvidia"
+    assert gpu.detect_vendor(env={"PATH": str(tmp_path / "nothing")}, drm_root=nodrm, pci_root=nodrm) is None
 
 
 def test_unknown_vendor_is_an_error(tmp_path, monkeypatch):
-    monkeypatch.setattr(BenchmarkBackend, "_detect_GPUs_vendor", staticmethod(lambda *a, **k: None))
+    monkeypatch.setattr(gpu, "detect_vendor", lambda *a, **k: None)
     with pytest.raises(RuntimeError, match="--backend amd or --backend nvidia"):
         BenchmarkBackend(str(tmp_path / "out"))
 
@@ -257,7 +257,7 @@ def fake_compiler(tmp_path, name, program_output, fail=False):
 
 def test_device_query_compiles_and_parses(tmp_path):
     env = fake_compiler(tmp_path, "hipcc", "64 60 2560 1024 65536 65536 32")
-    props = BenchmarkBackend._device_query("amd", env, device=3)
+    props = gpu.device_query("amd", env, device=3)
     assert props == {"warp_size": 64, "multiprocessors": 60, "max_threads_per_sm": 2560, "max_threads_per_block": 1024,
                      "registers_per_sm": 65536, "shared_mem_per_sm": 65536, "max_blocks_per_sm": 32}
     source = (tmp_path / "source").read_text()
@@ -269,7 +269,7 @@ def test_device_query_builds_in_a_private_directory(tmp_path):
     env = fake_compiler(tmp_path, "nvcc", "32 132 2048 1024 65536 233472 32")
     tools = tmp_path / "bin"
     (tools / "nvcc").write_text((tools / "nvcc").read_text().replace('cp "$1"', 'echo "$1" > "' + str(tmp_path) + '/where"; cp "$1"'))
-    assert BenchmarkBackend._device_query("nvidia", env)["warp_size"] == 32
+    assert gpu.device_query("nvidia", env)["warp_size"] == 32
     used = (tmp_path / "where").read_text().strip()
     assert os.path.basename(os.path.dirname(used)).startswith("o2gpu_device_query_") and not os.path.exists(used)
 
@@ -277,7 +277,7 @@ def test_device_query_builds_in_a_private_directory(tmp_path):
 @pytest.mark.parametrize("fail, output", [(True, ""), (False, "garbage"), (False, "64 60")])
 def test_device_query_warns_on_fallback(tmp_path, capsys, fail, output):
     env = fake_compiler(tmp_path, "hipcc", output, fail=fail)
-    assert BenchmarkBackend._device_query("amd", env) is None
+    assert gpu.device_query("amd", env) is None
     out = capsys.readouterr().out
     assert "[WARN] Could not query the properties of GPU 0 with hipcc" in out
     if fail:
@@ -285,7 +285,7 @@ def test_device_query_warns_on_fallback(tmp_path, capsys, fail, output):
 
 
 def test_device_query_without_compiler(tmp_path, capsys):
-    assert BenchmarkBackend._device_query("amd", {"PATH": str(tmp_path)}) is None
+    assert gpu.device_query("amd", {"PATH": str(tmp_path)}) is None
     assert "Could not query" in capsys.readouterr().out
 
 
@@ -297,22 +297,24 @@ def test_device_query_without_compiler(tmp_path, capsys):
 ])
 def test_device_limits(tmp_path, vendor, output, expected):
     env = fake_compiler(tmp_path, "hipcc" if vendor == "amd" else "nvcc", output)
-    assert BenchmarkBackend.device_limits(vendor, env) == expected
+    assert gpu.device_limits(vendor, env) == expected
 
 
 def test_device_limits_defaults(tmp_path):
     env = fake_compiler(tmp_path, "hipcc", "", fail=True)
-    warp, limits = BenchmarkBackend.device_limits("amd", env)
+    warp, limits = gpu.device_limits("amd", env)
     assert warp == 64 and limits["max_threads_per_sm"] == 2048 and limits["registers_per_sm"] == -1
 
 
-def test_profiler_check_uses_env(tmp_path):
+def test_missing_profiler_is_reported(tmp_path, monkeypatch, capsys):
     tools = tmp_path / "bin"
     tools.mkdir()
     executable(tools / "nsys")
-    BenchmarkBackend._detect_profiler("nsys", env={"PATH": str(tools)})
-    with pytest.raises(FileNotFoundError):
-        BenchmarkBackend._detect_profiler("nsys", env={"PATH": str(tmp_path)})
+    monkeypatch.setattr(gpu, "device_limits", lambda *a, **k: (32, {}))
+    BenchmarkBackend(str(tmp_path / "a"), backend="nvidia", env={"PATH": str(tools)}, ca_dir=str(tmp_path))
+    assert "not found" not in capsys.readouterr().out
+    BenchmarkBackend(str(tmp_path / "b"), backend="nvidia", env={"PATH": str(tmp_path)}, ca_dir=str(tmp_path))
+    assert "[WARN] nsys not found" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------- automatic setup (TUNER_O2_DIR / CMake cache)

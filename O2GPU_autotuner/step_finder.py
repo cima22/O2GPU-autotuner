@@ -435,8 +435,7 @@ def profile_views(backend, parameter_file):
     backend.update_param_file({}, parameter_file, log_file=backend.benchmark_backend_log)
     backend.rtc()
     backend.profile_benchmark()
-    trace = os.path.join(backend.output_folder, "times_raw.csv" if backend.backend == "amd" else "times_raw.jsonl")
-    return parsing.split_events(backend._get_df_from_raw()), trace
+    return backend.trace_views(), backend.trace_file
 
 
 def find_and_write(views, header_text, template_dir, spaces_out, sources, threshold=DEFAULT_THRESHOLD,

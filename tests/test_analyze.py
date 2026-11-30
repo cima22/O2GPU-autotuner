@@ -295,20 +295,11 @@ class DetBackend(FakeBackend):
         super().__init__()
         self.tracks, self.ca_dir, self.env, self.commands = tracks, None, None, []
 
-    def _ca(self, *args):
-        return ["ca", *args]
-
-    def _events_options(self, dataset):
-        return ["-e", dataset]
-
-    def _rtc_cache_options(self):
-        return []
-
-    def _run_and_log(self, cmd, global_log_path, run_log_path=None, timeout=None, env=None, cwd=None):
-        self.commands.append(cmd)
-        dump = os.path.basename(cmd[cmd.index("--RTCTECHloadLaunchBoundsFromFile") + 1])
-        Path(run_log_path).write_text("GPU Deterministic Reconstruction is enabled\nProcessing Event 0\n"
-                                      f"Output Tracks (GPU): {self.tracks[dump]} - Clusters: 1 / 2\nDebug hash: h\n")
+    def run_ca(self, dump, *options, log, timeout, global_log=None):
+        self.commands.append([dump, *options])
+        dump = os.path.basename(dump)
+        Path(log).write_text("GPU Deterministic Reconstruction is enabled\nProcessing Event 0\n"
+                          f"Output Tracks (GPU): {self.tracks[dump]} - Clusters: 1 / 2\nDebug hash: h\n")
 
 
 @pytest.mark.parametrize("optimized_tracks, code, verdict", [(296602, 0, "identical"), (364662, 1, "different")])

@@ -247,3 +247,16 @@ def test_baseline_blocks_over_the_cap(tmp_path, vendor, blocks, expected):
     t.set_baseline({"K": {"block_size": 64, "blocks_per_sm": blocks}})
     t.record_baseline(1.0)
     assert bpsm_from_fraction(t.study.trials[0].params["K_blocks_per_sm_fraction"], 24) == expected
+
+
+# ---------------------------------------------------------------- timing
+
+def test_measure_times_the_step_kernels_and_logs_the_configuration(tmp_path):
+    t = tuner(tmp_path, {"TrackletConstructor": {"block_size": {"type": "values", "values": [64, 128]}}})
+    t.backend.step_value, t.backend.dataset = 12.5, "ds"
+    t.ask()
+    t.sample_params()
+    assert t.measure() == 12.5
+    assert t.backend.calls[-1] == ("busy_times_ms", ["krnl_GPUTPCTrackletConstructor"])
+    rows = (tmp_path / f"{t.name}_step_stats.csv").read_text().splitlines()
+    assert rows[0] == "kernels_config,dataset,mean,std_dev" and rows[1].endswith(",ds,12.5,0.0")

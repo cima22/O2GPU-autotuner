@@ -125,8 +125,7 @@ class Orchestrator:
             if sTuner.bad_iteration:
                 self.timings[sTuner.name] = float("inf")
                 continue
-            mean, _ = self.backend.compute_step_mean_time(sTuner.name, sTuner.get_flat_params(), kernel_names=list(sTuner.kernels))
-            self.timings[sTuner.name] = mean
+            self.timings[sTuner.name] = sTuner.measure()
         self._log("Timing summary:")
         for k, v in self.timings.items():
             self._log(f"  {k}: {v}")
@@ -151,7 +150,7 @@ class Orchestrator:
             return 0
         recorded = 0
         for sTuner in tuners:
-            mean, _ = self.backend.compute_step_mean_time(sTuner.name, sTuner.get_flat_params(), kernel_names=list(sTuner.kernels))
+            mean = sTuner.measure()
             if mean is None or not math.isfinite(mean):
                 self._log(f"[WARN] No time measured for {sTuner.name} with its defaults: no baseline for it")
                 continue

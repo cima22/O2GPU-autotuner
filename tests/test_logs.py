@@ -4,7 +4,8 @@ import numpy as np
 import pytest
 from conftest import FIXTURES
 
-from O2GPU_autotuner.benchmark_backend.benchmarkBackend import BenchmarkBackend
+from O2GPU_autotuner import gpu
+from O2GPU_autotuner.benchmark_backend.benchmarkBackend import VENDORS, BenchmarkBackend
 from O2GPU_autotuner.benchmark_backend.parsing import (
     detect_failing_kernels_amd,
     detect_failing_kernels_nvidia,
@@ -54,15 +55,15 @@ def test_kernel_variant_names_are_kept_whole():
 def test_backend_reads_log_files(tmp_path):
     log = tmp_path / "rtc.log"
     log.write_text((FIXTURES / "amd" / "rtc_error.log").read_text())
-    assert BenchmarkBackend._AMD_detectFailingKernels(str(log)) == {"TrackletSelector", "NeighboursFinder"}
+    assert bare_backend(tmp_path, tmp_path).detectFailingKernels(str(log)) == {"TrackletSelector", "NeighboursFinder"}
     log.write_text((FIXTURES / "nvidia" / "rtc_ptxas_error.log").read_text())
-    assert BenchmarkBackend._NVIDIA_detectFailingKernels(str(log)) == {"NeighboursFinder", "TrackletSelector"}
+    assert bare_backend(tmp_path, tmp_path, vendor="nvidia").detectFailingKernels(str(log)) == {"NeighboursFinder", "TrackletSelector"}
 
 
 def test_backend_missing_log_file(tmp_path):
     missing = str(tmp_path / "nope.log")
-    assert BenchmarkBackend._AMD_detectFailingKernels(missing) == set()
-    assert BenchmarkBackend._NVIDIA_detectFailingKernels(missing) == set()
+    assert bare_backend(tmp_path, tmp_path).detectFailingKernels(missing) == set()
+    assert bare_backend(tmp_path, tmp_path, vendor="nvidia").detectFailingKernels(missing) == set()
 
 
 # ---------------------------------------------------------------- wall times
@@ -78,10 +79,12 @@ def test_no_wall_times():
 
 # ---------------------------------------------------------------- RTC logs
 
-def bare_backend(ca_dir, output, gpu=None):
+def bare_backend(ca_dir, output, gpu=None, vendor="amd"):
     """A BenchmarkBackend without GPU detection and device queries."""
     backend = object.__new__(BenchmarkBackend)
     backend.output_folder, backend.env, backend.ca_dir, backend.gpu = str(output), None, str(ca_dir), gpu
+    backend.backend, backend.vendor, backend.dataset = vendor, VENDORS[vendor], None
+    backend.trace_file = str(output / VENDORS[vendor].trace_file)
     backend.scratch = str(output / "work")
     backend.param_dump, backend.rtc_cache_dir = str(output / "work" / "parameters.out"), str(output / "work" / "rtccache")
     backend.gpu_lang, backend.vRAM, backend.num_events, backend.num_runs = "HIP", 1, None, 3
@@ -135,7 +138,8 @@ def test_ca_runs_in_its_directory_on_the_selected_gpu(tmp_path, gpu):
     # the parameter dump and the RTC cache of this run, not ./parameters.out and ./rtccache of the build
     assert f"--RTCTECHloadLaunchBoundsFromFile {output}/work/parameters.out" in args
     assert f"--RTCTECHcacheFolder {output}/work/rtccache/" in args
-    backend.get_sync_wall_times(dump=str(output / "x.par"), dataset="ds")
+    backend.dataset = "ds"
+    backend.get_sync_wall_times(dump=str(output / "x.par"))
     cwd, args = call.read_text().splitlines()
     assert cwd == f"cwd={ca_dir}" and "-e ds" in args and ("--gpuDevice 2" in args) == (gpu == 2)
     assert sorted(p.name for p in ca_dir.iterdir()) == ["ca", "ca_call"]   # nothing written into the build
@@ -168,7 +172,7 @@ def test_parameter_dump_written_without_shell(tmp_path):
 
 def test_rocprofv3_kernel_trace_becomes_times_raw(tmp_path):
     backend = bare_backend(tmp_path, tmp_path)
-    backend.backend, backend.profiler = "amd", "rocprofv3"
+    backend.profiler = "rocprofv3"
     (tmp_path / "times_raw_kernel_trace.csv").write_text("Kind,Kernel_Name\n")
     (tmp_path / "times_raw.csv").write_text("old\n")
     backend._postprocess_profiler_output()
@@ -178,7 +182,7 @@ def test_rocprofv3_kernel_trace_becomes_times_raw(tmp_path):
 
 def test_rocprofv3_trace_in_a_subfolder_is_found(tmp_path):
     backend = bare_backend(tmp_path, tmp_path)
-    backend.backend, backend.profiler = "amd", "rocprofv3"
+    backend.profiler = "rocprofv3"
     (tmp_path / "host" / "123").mkdir(parents=True)
     (tmp_path / "host" / "123" / "123_kernel_trace.csv").write_text("x\n")
     backend._postprocess_profiler_output()
@@ -187,7 +191,7 @@ def test_rocprofv3_trace_in_a_subfolder_is_found(tmp_path):
 
 def test_rocprofv3_without_trace_is_an_error(tmp_path):
     backend = bare_backend(tmp_path, tmp_path)
-    backend.backend, backend.profiler = "amd", "rocprofv3"
+    backend.profiler = "rocprofv3"
     with pytest.raises(RuntimeError, match="no kernel trace"):
         backend._postprocess_profiler_output()
 
@@ -200,7 +204,7 @@ def test_amd_profiler_choice(tmp_path, monkeypatch, tools, expected):
     for t in tools:
         (bin_dir / t).write_text("#!/bin/sh\nexit 0\n")
         (bin_dir / t).chmod(0o755)
-    monkeypatch.setattr(BenchmarkBackend, "device_limits", staticmethod(lambda *a, **k: (64, {})))
+    monkeypatch.setattr(gpu, "device_limits", lambda *a, **k: (64, {}))
     backend = BenchmarkBackend(str(tmp_path / "out"), backend="amd", env={"PATH": str(bin_dir)}, ca_dir=str(tmp_path))
     assert backend.profiler == expected
     if expected == "rocprofv3":

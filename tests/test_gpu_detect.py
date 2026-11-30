@@ -13,8 +13,8 @@ import subprocess
 
 import pytest
 
-from O2GPU_autotuner import config, environment
-from O2GPU_autotuner.benchmark_backend.benchmarkBackend import BenchmarkBackend
+from O2GPU_autotuner import config, environment, gpu
+from O2GPU_autotuner.benchmark_backend.benchmarkBackend import GPU_MEMORY, BenchmarkBackend
 
 pytestmark = pytest.mark.gpu
 
@@ -30,7 +30,7 @@ def prepared_env():
 
 @pytest.fixture(scope="module")
 def vendor(prepared_env):
-    detected = BenchmarkBackend._detect_GPUs_vendor(debug=True, env=prepared_env)
+    detected = gpu.detect_vendor(env=prepared_env)
     if detected is None:
         pytest.fail("no GPU vendor detected (see the warnings above); o2gpu-tune would need --backend")
     return detected
@@ -61,8 +61,8 @@ def test_report_tools(prepared_env):
             vid = f.read().strip()
         device = os.path.join(os.path.dirname(vfile), "device")
         did = open(device).read().strip() if os.path.exists(device) else "?"
-        print(f"  {card}: vendor {vid} ({BenchmarkBackend.PCI_VENDORS.get(vid.lower(), 'other')}), device {did}")
-    print(f"  -> {sorted(BenchmarkBackend._vendors_from_sysfs()) or 'none'}")
+        print(f"  {card}: vendor {vid} ({gpu.PCI_VENDORS.get(vid.lower(), 'other')}), device {did}")
+    print(f"  -> {sorted(gpu.vendors_from_sysfs()) or 'none'}")
 
     print(f"\n{'tool':<11} {'tuner environment':<45} prepared environment")
     for tool in TOOLS:
@@ -73,7 +73,7 @@ def test_report_tools(prepared_env):
     print("\n[smi] running the vendor tools:")
     for label, env in (("tuner", None), ("prepared", prepared_env)):
         for tool in ("nvidia-smi", "rocm-smi"):
-            if BenchmarkBackend._which(tool, env):
+            if gpu.which(tool, env):
                 ok, out = run([tool], env)
                 status = "ok" if ok else failure(out)
                 print(f"  {tool} in the {label} environment: {status}")
@@ -97,8 +97,8 @@ def test_device_limits(vendor, prepared_env, capsys):
     """The query compiles a program with hipcc/nvcc in the prepared environment, as o2gpu-tune does.
     Fails if it fell back to defaults."""
     device = config.gpu() or 0
-    props = BenchmarkBackend._device_query(vendor, prepared_env, device)
-    warp, limits = BenchmarkBackend.device_limits(vendor, prepared_env, device)
+    props = gpu.device_query(vendor, prepared_env, device)
+    warp, limits = gpu.device_limits(vendor, prepared_env, device)
     warnings = capsys.readouterr().out
     with capsys.disabled():
         print(f"\n[device {device}] queried properties:")
@@ -131,7 +131,7 @@ def test_base_header_from_ca(vendor, prepared_env, tmp_path):
     if not os.path.exists(os.path.join(workdir, "ca")):
         pytest.skip(f"no ca in {workdir}")
     backend = object.__new__(BenchmarkBackend)   # skip the device queries done above
-    backend.env, backend.vRAM, backend.gpu_lang = prepared_env, 13000000000, "HIP" if vendor == "amd" else "CUDA"
+    backend.env, backend.vRAM, backend.gpu_lang = prepared_env, GPU_MEMORY, "HIP" if vendor == "amd" else "CUDA"
     backend.ca_dir, backend.gpu = workdir, config.gpu()
     t0 = time.time()
     path = base_header.generate_base_header(backend, str(tmp_path), environment.find_o2_dir(workdir))
