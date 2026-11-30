@@ -2,11 +2,15 @@ import csv
 
 import numpy as np
 import pytest
+from conftest import FIXTURES
 
 from O2GPU_autotuner.benchmark_backend.parsing import (
-    LAST_KERNEL, TRACE_COLUMNS, parse_amd_trace, parse_nvidia_trace, split_events,
+    LAST_KERNEL,
+    TRACE_COLUMNS,
+    parse_amd_trace,
+    parse_nvidia_trace,
+    split_events,
 )
-from conftest import FIXTURES
 
 AMD_TRACE = FIXTURES / "amd" / "times_raw_3events.csv"
 NV_TRACE = FIXTURES / "nvidia" / "times_raw_synthetic.jsonl"

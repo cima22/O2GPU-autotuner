@@ -1,11 +1,11 @@
 import math
 
 import pytest
+from conftest import FakeBackend
 from optuna.distributions import CategoricalDistribution, IntDistribution
 from optuna.trial import TrialState
 
 from O2GPU_autotuner.step_tuner import BASELINE_ATTR, StepTuner, closest_value
-from conftest import FakeBackend
 
 RANGE = {"block_size": {"type": "range", "min": 1, "max_value": "max_block_size", "step": 1}}
 

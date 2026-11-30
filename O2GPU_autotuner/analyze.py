@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 
-import os
-import csv
-import yaml
 import argparse
-from dataclasses import dataclass, asdict
+import csv
+import os
+from dataclasses import asdict, dataclass
 
 import numpy as np
 import optuna
+import yaml
 from optuna.study import get_all_study_summaries
 from scipy import stats as sps
 
-from O2GPU_autotuner.benchmark_backend.benchmarkBackend import BenchmarkBackend
 from O2GPU_autotuner import config, deterministic, environment, o2_checks, tune
+from O2GPU_autotuner.benchmark_backend.benchmarkBackend import BenchmarkBackend
 from O2GPU_autotuner.step_tuner import BASELINE_ATTR
 
 DEFAULT = "default"

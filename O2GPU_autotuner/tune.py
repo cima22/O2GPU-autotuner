@@ -2,15 +2,16 @@
 
 import argparse
 import os
-import yaml
-import time
 import re
 import subprocess
+import time
 
-from O2GPU_autotuner.benchmark_backend.benchmarkBackend import BenchmarkBackend
-from O2GPU_autotuner.step_tuner import StepTuner
-from O2GPU_autotuner.orchestrator import Orchestrator
+import yaml
+
 from O2GPU_autotuner import base_header, config, environment, o2_checks, step_finder
+from O2GPU_autotuner.benchmark_backend.benchmarkBackend import BenchmarkBackend
+from O2GPU_autotuner.orchestrator import Orchestrator
+from O2GPU_autotuner.step_tuner import StepTuner
 
 DEFAULTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "defaults")
 BUNDLED = "bundled"   # --parameter-file value selecting the bundled header of the detected vendor

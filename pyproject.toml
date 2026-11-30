@@ -18,7 +18,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=7"]
+dev = ["pytest>=7", "ruff"]
 
 [project.scripts]
 o2gpu-tune = "O2GPU_autotuner.tune:main"
@@ -34,3 +34,11 @@ testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-m 'not gpu'"
 markers = ["gpu: needs a GPU, ./ca and a dataset (opt-in: pytest -m gpu)"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py39"
+
+[tool.ruff.lint]
+# E4/E7/E9: import placement, statements, syntax errors; F: pyflakes (unused or undefined names); I: import order
+select = ["E4", "E7", "E9", "F", "I"]

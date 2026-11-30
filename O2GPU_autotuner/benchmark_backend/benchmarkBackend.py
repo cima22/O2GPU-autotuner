@@ -9,6 +9,7 @@ from datetime import datetime
 from O2GPU_autotuner import base_header, config
 from O2GPU_autotuner.benchmark_backend import parsing
 
+
 def _describe_failure(error):
     """Short reason for a failed subprocess (not the whole command, which can be a long shell snippet)."""
     if isinstance(error, subprocess.CalledProcessError):
@@ -99,7 +100,7 @@ class BenchmarkBackend:
             self.detectFailingKernels = self._NVIDIA_detectFailingKernels
         try:
             BenchmarkBackend._detect_profiler(self.profiler, self.env)
-        except FileNotFoundError as e:
+        except FileNotFoundError:
             print("Profiler not found! Please ensure it is installed and in your PATH.")
 
     @staticmethod

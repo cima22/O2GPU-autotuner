@@ -38,7 +38,7 @@ def vendor(prepared_env):
 
 def failure(out):
     """The informative lines of a failure (Python's fatal errors end with a useless thread dump)."""
-    lines = [l.strip() for l in out if l.strip() and "Current thread" not in l and "Python frame" not in l]
+    lines = [line.strip() for line in out if line.strip() and "Current thread" not in line and "Python frame" not in line]
     return "FAILED: " + " | ".join(lines[:3])
 
 
@@ -124,6 +124,7 @@ def test_base_header_from_ca(vendor, prepared_env, tmp_path):
     """o2gpu-tune's default base header: ca prints its defaults (no RTC compile), the links are restored from
     O2's GPUParameters.csv, and every tune-space entry exists in the result. Needs ca in TUNER_WORKDIR."""
     import time
+
     from O2GPU_autotuner import base_header, tune
     workdir = config.workdir()
     if not os.path.exists(os.path.join(workdir, "ca")):

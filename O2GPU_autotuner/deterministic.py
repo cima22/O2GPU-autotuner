@@ -73,8 +73,8 @@ def check_mode(output, build_dir, require_enabled=True):
 def differences(reference, other):
     """[(reference line, other line)] where the two lists of result lines differ (None for a missing line)."""
     n = max(len(reference), len(other))
-    pad = lambda lines: lines + [None] * (n - len(lines))
-    return [(a, b) for a, b in zip(pad(reference), pad(other)) if a != b]
+    padded = [lines + [None] * (n - len(lines)) for lines in (reference, other)]
+    return [(a, b) for a, b in zip(*padded) if a != b]
 
 
 def compare(lines):

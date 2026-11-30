@@ -6,7 +6,6 @@ instead, which may differ from what was built.
 """
 import os
 import re
-
 from dataclasses import dataclass
 
 LIBRARIES = {"amd": "libGPUTrackingHIP.so", "nvidia": "libGPUTrackingCUDA.so"}

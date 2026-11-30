@@ -1,17 +1,16 @@
 """The automatic step finder (o2gpu-steps): units from the header, grouping by real overlap, threshold, names,
 generated tune spaces."""
-import os
 
 import optuna
 import pytest
 import yaml
+from conftest import FIXTURES, FakeBackend, event_rows, make_trace
 
 from O2GPU_autotuner import base_header as bh
 from O2GPU_autotuner import step_finder as sf
 from O2GPU_autotuner import tune
 from O2GPU_autotuner.benchmark_backend.parsing import split_events
 from O2GPU_autotuner.step_tuner import StepTuner
-from conftest import FIXTURES, FakeBackend, event_rows, make_trace
 
 MS = 1_000_000
 HEADER = """#define GPUCA_WARP_SIZE 64

@@ -381,7 +381,7 @@ def format_result(result, threshold):
         lines.append(f"  {s.name:<36} {s.busy_ms:8.1f} ms {100 * s.fraction:5.1f} %   {units}")
     dropped = [s for s in result.steps if not s.kept]
     if dropped:
-        lines += ["", f"Dropped, below the threshold (their units keep their defaults): "
+        lines += ["", "Dropped, below the threshold (their units keep their defaults): "
                       + ", ".join(f"{s.name} {s.busy_ms:.1f}" for s in dropped)]
     if result.other_ms:
         other = {}

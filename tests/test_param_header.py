@@ -1,7 +1,7 @@
 import pytest
+from conftest import DEFAULT_HEADERS
 
 from O2GPU_autotuner.benchmark_backend.parsing import rewrite_header
-from conftest import DEFAULT_HEADERS
 
 
 def changed_lines(before, after):
@@ -25,7 +25,7 @@ def test_empty_config_is_identity(header):
 
 def test_replaces_block_size_and_blocks_per_sm(header):
     out = rewrite_header(header, {"NeighboursFinder": {"block_size": 256, "blocks_per_sm": 3}})
-    assert changed_lines(header, out) == [(next(l for l in header.splitlines() if l.startswith("#define GPUCA_LB_GPUTPCNeighboursFinder ")),
+    assert changed_lines(header, out) == [(next(line for line in header.splitlines() if line.startswith("#define GPUCA_LB_GPUTPCNeighboursFinder ")),
                                            "#define GPUCA_LB_GPUTPCNeighboursFinder 256, 3")]
 
 

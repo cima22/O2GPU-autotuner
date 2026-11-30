@@ -2,11 +2,11 @@
 import re
 
 import pytest
+from conftest import FIXTURES
 
 from O2GPU_autotuner import base_header as bh
 from O2GPU_autotuner import config, tune
 from O2GPU_autotuner.benchmark_backend.parsing import rewrite_header
-from conftest import FIXTURES
 
 PRINTED = (FIXTURES / "amd" / "ca_print_launch_bounds.txt").read_text()
 CSV = FIXTURES / "GPUParameters_excerpt.csv"

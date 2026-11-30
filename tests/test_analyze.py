@@ -1,15 +1,14 @@
-import os
 import csv
+import os
 import shutil
 from pathlib import Path
 
-import numpy as np
 import pytest
 import yaml
+from conftest import FakeBackend
 
 from O2GPU_autotuner import analyze
 from O2GPU_autotuner.step_tuner import StepTuner
-from conftest import FakeBackend
 
 RANGE = {"block_size": {"type": "range", "min": 1, "max_value": "max_block_size", "step": 1}}
 SPACES = {

@@ -2,11 +2,11 @@
 import math
 
 import pytest
+from conftest import FakeBackend
 from optuna.trial import TrialState
 
 from O2GPU_autotuner.orchestrator import Orchestrator
 from O2GPU_autotuner.step_tuner import StepTuner
-from conftest import FakeBackend
 
 SPACES = {
     "tracklet": {"TrackletConstructor": {"block_size": {"type": "range", "min": 1, "max_value": "max_block_size", "step": 1}},

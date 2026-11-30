@@ -47,7 +47,7 @@ def rewrite_header(text, kernels_config):
             if re.match(rf"#define\s+{re.escape(macro_name)}(\s|$)", stripped):
                 line = f"#define {macro_name} {macro_value}\n"
                 break
-        for kernel_name, config in kernel_updates.items():
+        for kernel_name, bounds in kernel_updates.items():
             define_name = f"GPUCA_LB_GPUTPC{kernel_name}"
             match = re.match(rf"^(\s*#define\s+{re.escape(define_name)}\s+)(.*)", line)
             if not match:
@@ -56,9 +56,9 @@ def rewrite_header(text, kernels_config):
             existing_vals = [v.strip() for v in match.group(2).strip().split(",") if v.strip()]
             if not existing_vals:
                 continue
-            if config.get("block_size") is not None:
-                existing_vals[0] = str(config["block_size"])
-            bpsm = config.get("blocks_per_sm")
+            if bounds.get("block_size") is not None:
+                existing_vals[0] = str(bounds["block_size"])
+            bpsm = bounds.get("blocks_per_sm")
             if bpsm is not None:
                 if bpsm > 0:
                     if len(existing_vals) >= 2:

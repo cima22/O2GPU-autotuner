@@ -2,12 +2,14 @@ import os
 
 import numpy as np
 import pytest
+from conftest import FIXTURES
 
 from O2GPU_autotuner.benchmark_backend.benchmarkBackend import BenchmarkBackend
 from O2GPU_autotuner.benchmark_backend.parsing import (
-    detect_failing_kernels_amd, detect_failing_kernels_nvidia, parse_wall_times_ms,
+    detect_failing_kernels_amd,
+    detect_failing_kernels_nvidia,
+    parse_wall_times_ms,
 )
-from conftest import FIXTURES
 
 RTC_OK = """GPU processing enabled
 Created GPUReconstruction instance for device type HIP (3)

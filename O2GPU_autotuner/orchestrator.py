@@ -1,8 +1,9 @@
-import os
 import math
+import os
 from datetime import datetime
 
 from O2GPU_autotuner import config
+
 
 class Orchestrator:
     def __init__(self, workdir, steps, backend, header_file):
@@ -33,7 +34,7 @@ class Orchestrator:
     def _tail(path, lines=5):
         try:
             with open(path, errors="replace") as f:
-                return [l.rstrip() for l in f.read().strip().splitlines()[-lines:]]
+                return [line.rstrip() for line in f.read().strip().splitlines()[-lines:]]
         except OSError:
             return []
 

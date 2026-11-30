@@ -224,7 +224,8 @@ def test_detection_prefers_sysfs_over_broken_smi(tmp_path, monkeypatch):
 
 def test_detection_tries_own_environment_before_prepared_one(tmp_path, monkeypatch):
     system, prepared = tmp_path / "system", tmp_path / "prepared"
-    system.mkdir(); prepared.mkdir()
+    system.mkdir()
+    prepared.mkdir()
     executable(system / "rocm-smi")                  # works with the system python3
     executable(prepared / "rocm-smi", "#!/bin/sh\nexit 1\n")      # breaks with ALICE's python3
     monkeypatch.setenv("PATH", str(system))
@@ -485,7 +486,8 @@ def test_resolve_and_load_disabled():
 
 def test_line_buffered_output_when_redirected(tmp_path):
     # Regression: `nohup o2gpu-tune ... > log &` showed nothing for minutes, the output sitting in Python's buffer.
-    import subprocess, sys
+    import subprocess
+    import sys
     log = tmp_path / "log"
     code = ("import time; from O2GPU_autotuner import environment; environment.line_buffered_output(); "
             "print('started'); time.sleep(5)")

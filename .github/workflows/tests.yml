@@ -1,0 +1,22 @@
+# Runs on GitHub's machines at every push and pull request: the linter and the tests that need no GPU
+# (tests marked `gpu` are left out by pyproject.toml). The result shows as a check on each commit and pull request.
+name: tests
+on:
+  push:
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.12"]      # the oldest supported, and the one of epn035 (Alma 10)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - run: ruff check .
+      - run: pytest -q

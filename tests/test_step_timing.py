@@ -3,12 +3,18 @@ import warnings
 
 import numpy as np
 import pytest
-
-from O2GPU_autotuner.benchmark_backend.parsing import (
-    LAST_KERNEL, busy_ns, mean_std, parse_amd_trace, parse_nvidia_trace, split_events, step_durations_ms,
-)
-from O2GPU_autotuner.base_header import step_kernels
 from conftest import FIXTURES, event_rows, make_trace
+
+from O2GPU_autotuner.base_header import step_kernels
+from O2GPU_autotuner.benchmark_backend.parsing import (
+    LAST_KERNEL,
+    busy_ns,
+    mean_std,
+    parse_amd_trace,
+    parse_nvidia_trace,
+    split_events,
+    step_durations_ms,
+)
 
 TRACKLET = ["TrackletConstructor", "TrackletSelector", "NeighboursCleaner", "NeighboursFinder",
             "StartHitsSorter", "CreateTrackingData", "StartHitsFinder", "ExtrapolationTracking"]

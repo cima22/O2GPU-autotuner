@@ -6,7 +6,6 @@ import pytest
 
 from O2GPU_autotuner import analyze
 
-
 # ---------------------------------------------------------------- Welch wiring
 
 def test_welch_matches_textbook_formula():
