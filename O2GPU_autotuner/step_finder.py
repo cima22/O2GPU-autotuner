@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 
 import yaml
 
-from O2GPU_autotuner import base_header, config, environment
+from O2GPU_autotuner import base_header, config, environment, spaces
 from O2GPU_autotuner.benchmark_backend import parsing
 
 NAMES_FILE = "_step_names.yaml"      # {step name: anchor unit}
@@ -171,7 +171,7 @@ def _components(units, pairs):
 def find_steps(events, threshold=DEFAULT_THRESHOLD, min_overlap=DEFAULT_MIN_OVERLAP, anchors=None, par_units=None,
                min_shared_us=DEFAULT_MIN_SHARED_US, forbidden=None):
     """Group the units of `events` into steps (see the module docstring). Returns a Result. `forbidden`: names never
-    tuned (config.do_not_tune()); such PARs are not attached."""
+    tuned (spaces.do_not_tune()); such PARs are not attached."""
     anchors, par_units, notes, forbidden = anchors or {}, par_units or {}, [], forbidden or {}
     n = len(events)
     all_units, pair_events = set(), {}
@@ -247,12 +247,10 @@ def find_steps(events, threshold=DEFAULT_THRESHOLD, min_overlap=DEFAULT_MIN_OVER
 
 def load_templates(template_dir):
     """({entry: definition} from the tune spaces of `template_dir`, notes); the first definition of an entry wins."""
-    from O2GPU_autotuner import tune
     entries, notes = {}, []
     if not os.path.isdir(template_dir):
         return entries, [f"No template tune spaces in {template_dir}: every kernel gets the default range."]
-    steps = tune.discover_steps(template_dir)
-    for step, space in tune.load_spaces(template_dir, steps).items():
+    for step, space in spaces.load_spaces(template_dir, spaces.discover_steps(template_dir)).items():
         for entry, definition in (space or {}).items():
             if entry in entries and entries[entry] != definition:
                 notes.append(f"{entry} is defined differently in several template tune spaces: using the first one.")
@@ -269,9 +267,10 @@ def load_mapping(path):
 
 
 def step_space(step, templates, notes, forbidden=None):
-    """Tune space of a kept step: the template entry of each unit (default range for a kernel without one), without
-    the units that must not be tuned (`forbidden`, config.do_not_tune()): they keep their defaults."""
-    space = {}
+    """Tune space of a kept step: the template entry of each unit (default range for a kernel without one, listed in a
+    note, since a kernel with constraints needs a template entry), without the units that must not be tuned
+    (`forbidden`, spaces.do_not_tune()): they keep their defaults."""
+    space, default_range = {}, []
     for unit in list(step.units) + step.pars:
         if unit in (forbidden or {}):
             notes.append(f"{unit} (step {step.name}) must not be tuned (do_not_tune.yaml): it keeps its default.")
@@ -282,6 +281,10 @@ def step_space(step, templates, notes, forbidden=None):
                          "kernels following it are not timed. Add it to a template tune space.")
         else:
             space[unit] = copy.deepcopy(DEFAULT_ENTRY)
+            default_range.append(unit)
+    if default_range:
+        notes.append(f"Step {step.name}: no template entry for {', '.join(default_range)}, so the default block-size "
+                     "range is used. Add an entry to a template tune space if a kernel needs constraints.")
     return space
 
 
@@ -299,8 +302,7 @@ def check_output_dir(out_dir):
     previous = _previous_report(out_dir)
     generated = {s["name"] for s in (previous or {}).get("steps", []) if s.get("kept")}
     if os.path.isdir(out_dir):
-        from O2GPU_autotuner import tune
-        foreign = [s for s in tune.discover_steps(out_dir) if s not in generated]
+        foreign = [s for s in spaces.discover_steps(out_dir) if s not in generated]
         if foreign:
             raise ValueError(f"{out_dir} holds tune spaces not written by o2gpu-steps ({', '.join(foreign)}.yaml): "
                              "choose another --spaces-out.")
@@ -407,22 +409,21 @@ def read_trace(path):
 
 def profile_defaults(args, output_dir):
     """Run ca once under the profiler with the default launch bounds. Returns (trace views, parameter file, source)."""
-    from O2GPU_autotuner import tune
     from O2GPU_autotuner.benchmark_backend.benchmarkBackend import BenchmarkBackend
     workdir = config.workdir(args.workdir)
     gpu = config.gpu(args.gpu)
     dataset = config.dataset(args.dataset)
     explicit = config.parameter_file(args.parameter_file)
     child_env, _ = environment.resolve_and_load(args.env_setup, workdir)
-    tune.check_dataset(workdir, dataset)
+    config.check_dataset(workdir, dataset)
     backend = BenchmarkBackend(output_dir, backend=args.backend, env=child_env, ca_dir=workdir, gpu=gpu)
     backend.dataset = dataset
     if args.nEvents is not None:
         backend.num_events = args.nEvents
     if explicit:
-        parameter_file = tune.resolve_parameter_file(explicit, backend.backend)
+        parameter_file = base_header.resolve_parameter_file(explicit, backend.backend)
     else:
-        parameter_file = tune.generate_base_header(backend, output_dir, environment.find_o2_dir(workdir))
+        parameter_file = base_header.generate_base_header(backend, output_dir, environment.find_o2_dir(workdir))
     views, trace = profile_views(backend, parameter_file)
     return views, parameter_file, trace
 
@@ -449,7 +450,7 @@ def find_and_write(views, header_text, template_dir, spaces_out, sources, thresh
     if not events:
         raise ValueError("No kernel of the base header in the trace: nothing to group.")
     templates, template_notes = load_templates(template_dir)
-    forbidden = config.do_not_tune()
+    forbidden = spaces.do_not_tune()
     result = find_steps(events, threshold, min_overlap,
                         anchors=load_mapping(os.path.join(template_dir, NAMES_FILE)),
                         par_units=load_mapping(os.path.join(template_dir, PAR_FILE)), min_shared_us=min_shared_us,

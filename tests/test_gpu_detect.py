@@ -125,7 +125,8 @@ def test_base_header_from_ca(vendor, prepared_env, tmp_path):
     O2's GPUParameters.csv, and every tune-space entry exists in the result. Needs ca in TUNER_WORKDIR."""
     import time
 
-    from O2GPU_autotuner import base_header, tune
+    from O2GPU_autotuner import base_header
+    from O2GPU_autotuner import spaces as tune_spaces
     workdir = config.workdir()
     if not os.path.exists(os.path.join(workdir, "ca")):
         pytest.skip(f"no ca in {workdir}")
@@ -133,10 +134,10 @@ def test_base_header_from_ca(vendor, prepared_env, tmp_path):
     backend.env, backend.vRAM, backend.gpu_lang = prepared_env, 13000000000, "HIP" if vendor == "amd" else "CUDA"
     backend.ca_dir, backend.gpu = workdir, config.gpu()
     t0 = time.time()
-    path = tune.generate_base_header(backend, str(tmp_path), environment.find_o2_dir(workdir))
+    path = base_header.generate_base_header(backend, str(tmp_path), environment.find_o2_dir(workdir))
     elapsed = time.time() - t0
     text = open(path).read()
-    spaces = tune.load_spaces(config.tune_space_dir(), tune.discover_steps(config.tune_space_dir()))
+    step_spaces = tune_spaces.load_spaces(config.tune_space_dir(), tune_spaces.discover_steps(config.tune_space_dir()))
     print(f"\n[base header] {len(base_header.parse_defines(text))} defines in {elapsed:.1f} s")
-    assert base_header.missing_names(text, spaces) == [], base_header.format_missing(base_header.missing_names(text, spaces), path)
+    assert base_header.missing_names(text, step_spaces) == [], base_header.format_missing(base_header.missing_names(text, step_spaces), path)
     assert elapsed < 30, "printing the launch bounds should not RTC-compile"

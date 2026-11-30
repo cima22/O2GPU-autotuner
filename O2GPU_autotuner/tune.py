@@ -6,86 +6,21 @@ import re
 import subprocess
 import time
 
-import yaml
-
-from O2GPU_autotuner import base_header, config, environment, o2_checks, step_finder
+from O2GPU_autotuner import base_header, config, environment, o2_checks, spaces, step_finder
+from O2GPU_autotuner.base_header import BUNDLED
 from O2GPU_autotuner.benchmark_backend.benchmarkBackend import BenchmarkBackend
 from O2GPU_autotuner.orchestrator import Orchestrator
 from O2GPU_autotuner.step_tuner import StepTuner
 
-DEFAULTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "defaults")
-BUNDLED = "bundled"   # --parameter-file value selecting the bundled header of the detected vendor
-AMD_MARKER = "GPUCA_PAR_AMD_EUS_PER_CU"   # defined by AMD headers only; ca aborts on AMD GPUs without it
 AUTO = "auto"            # --tune-spaces value (the default): find the steps from a profiling run of the defaults
 AUTO_SPACES = "tune_spaces"   # <output>/tune_spaces: the steps found for this output
 
 
-def bundled_parameter_file(vendor):
-    return os.path.join(DEFAULTS_DIR, "defaultParamsAMD.h" if vendor == "amd" else "defaultParamsNVIDIA.h")
-
-
-def resolve_parameter_file(explicit, vendor):
-    """The header given with --parameter-file / TUNER_PARAMETER_FILE ("bundled": the bundled one of `vendor`).
-    Raises ValueError if the file is missing or is an NVIDIA header used on an AMD GPU."""
-    path = bundled_parameter_file(vendor) if explicit == BUNDLED else os.path.realpath(explicit)
-    if not os.path.isfile(path):
-        raise ValueError(f"Parameter file not found: {path}")
-    with open(path, errors="replace") as f:
-        is_amd = AMD_MARKER in f.read()
-    if vendor == "amd" and not is_amd:
-        raise ValueError(f"{path} does not define {AMD_MARKER}, so it is not a parameter header for AMD GPUs "
-                         f"(ca aborts with it). Use an AMD header, e.g. {bundled_parameter_file('amd')}.")
-    if vendor == "nvidia" and is_amd:
-        print(f"[WARN] {path} defines {AMD_MARKER}: it looks like a parameter header for AMD GPUs, but the GPU is NVIDIA.")
-    return path
-
-
-def check_dataset(workdir, dataset):
-    """`ca -e <dataset>` reads <workdir>/events/<dataset>/. Raises ValueError listing the available datasets if none
-    is given or it does not exist (otherwise every benchmark run fails with "Error reading event config file")."""
-    events = os.path.join(workdir, "events")
-    if dataset and os.path.isdir(os.path.join(events, dataset)):
-        return
-    available = sorted(d for d in os.listdir(events) if os.path.isdir(os.path.join(events, d))) if os.path.isdir(events) else []
-    problem = f"Dataset '{dataset}' not found: no directory {os.path.join(events, dataset)}." if dataset else "No dataset given."
-    raise ValueError(f"{problem} Available: {', '.join(available) or 'none'}. "
-                     f"Pass --dataset <name> or set {config.DATASET_VAR}.")
-
-
-def generate_base_header(backend, output_dir, o2_dir):
-    """Write <output_dir>/baseParams.h from the defaults of this ca build on this GPU, with the links between
-    parameters restored (see base_header). Returns its path. Raises ValueError if that is not possible."""
-    output = backend.print_launch_bounds()
-    log = os.path.join(config.log_dir(output_dir), "ca_launch_bounds.log")
-    with open(log, "w") as f:
-        f.write(output)
-    try:
-        defines, notes = base_header.waves_to_min_blocks(base_header.parse_printed_defines(output))
-    except ValueError as e:
-        tail = "".join("\n    " + line for line in output.strip().splitlines()[-5:])
-        raise ValueError(f"{e}. Last lines of its output (all of it in {log}):{tail}\n"
-                         f"To use a header instead: --parameter-file <header>, or --parameter-file {BUNDLED}.") from e
-    csv_path = os.path.join(o2_dir, base_header.CSV_IN_O2) if o2_dir else None
-    if not csv_path or not os.path.isfile(csv_path):
-        raise ValueError(f"GPUParameters.csv of the O2 checkout not found ({csv_path or 'O2 checkout unknown'}). It is "
-                         "needed to restore the links between parameters (e.g. the StreamCompaction kernels follow "
-                         f"PAR_CF_SCAN_WORKGROUP_SIZE). Set ${environment.O2_DIR_VAR}, or pass --parameter-file.")
-    links = base_header.merge_links(base_header.csv_links(csv_path), base_header.load_groups())
-    text, link_notes = base_header.build_header(defines, links)
-    for note in notes + link_notes:
-        print(f"[INFO] {note}")
-    path = os.path.join(output_dir, base_header.HEADER_NAME)
-    with open(path, "w") as f:
-        f.write(text)
-    print(f"[INFO] Base parameters generated from ca's defaults ({len(defines)} values, links from {csv_path}): {path}")
-    return path
-
-
-def step_defaults(header_text, spaces, steps):
+def step_defaults(header_text, step_spaces, steps):
     """{step: default configuration} for the baseline trial; a step whose defaults cannot be read is left out."""
     defaults = {}
     for step in steps:
-        config, problems = base_header.default_config(header_text, spaces[step])
+        config, problems = base_header.default_config(header_text, step_spaces[step])
         if problems:
             print(f"[WARN] No baseline for step {step}: {'; '.join(problems)}")
         else:
@@ -127,30 +62,6 @@ def auto_tune_spaces(backend, parameter_file, header_text, output_dir, threshold
     os.replace(trace, kept)
     step_finder.find_and_write(views, header_text, config.DEFAULT_TUNE_SPACE_DIR, spaces_dir, [kept], threshold)
     return spaces_dir, seconds
-
-
-def discover_steps(tune_space_dir):
-    steps = []
-    for f in os.listdir(tune_space_dir):
-        if f.endswith(".yaml") and not f.startswith("_"):
-            steps.append(os.path.splitext(f)[0])
-    steps.sort()
-    return steps
-
-def load_spaces(tune_space_dir, steps):
-    spaces = {}
-    for s in steps:
-        path = os.path.join(tune_space_dir, f"{s}.yaml")
-        with open(path, "r") as f:
-            spaces[s] = yaml.safe_load(f)
-    return spaces
-
-def check_not_forbidden(spaces):
-    """Raise ValueError if a tune space ({step: space}) holds a parameter of do_not_tune.yaml."""
-    forbidden = config.forbidden_entries(spaces)
-    if forbidden:
-        raise ValueError(f"Tune spaces hold parameters that must not be tuned ({config.DO_NOT_TUNE_FILE}): "
-                         + "; ".join(f"{entry} in {step}.yaml: {reason}" for step, entry, reason in forbidden))
 
 
 def parse_time_budget(time_str):
@@ -251,27 +162,27 @@ def main(argv=None):
 
     profile_seconds = None
     try:
-        check_dataset(workdir, dataset)
+        config.check_dataset(workdir, dataset)
         backend = BenchmarkBackend(output_dir, backend=args.backend, env=child_env, ca_dir=workdir, gpu=gpu)
         backend.dataset = dataset
         if args.nEvents is not None:
             backend.num_events = args.nEvents
         o2_checks.warn_about_bugs(workdir, environment.find_o2_dir(workdir), backend.backend)
         if explicit_parameter_file:
-            parameter_file = resolve_parameter_file(explicit_parameter_file, backend.backend)
+            parameter_file = base_header.resolve_parameter_file(explicit_parameter_file, backend.backend)
         else:
-            parameter_file = generate_base_header(backend, output_dir, environment.find_o2_dir(workdir))
+            parameter_file = base_header.generate_base_header(backend, output_dir, environment.find_o2_dir(workdir))
         with open(parameter_file, errors="replace") as f:
             header_text = f.read()
         if tune_space_mode == AUTO:
             tune_space_dir, profile_seconds = auto_tune_spaces(backend, parameter_file, header_text, output_dir,
                                                                args.step_threshold)
-        steps = discover_steps(tune_space_dir)
+        steps = spaces.discover_steps(tune_space_dir)
         if not steps:
             raise ValueError(f"No tune space (<step>.yaml) in {tune_space_dir}")
-        spaces = load_spaces(tune_space_dir, steps)
-        check_not_forbidden(spaces)
-        missing = base_header.missing_names(header_text, spaces)
+        step_spaces = spaces.load_spaces(tune_space_dir, steps)
+        spaces.check_not_forbidden(step_spaces)
+        missing = base_header.missing_names(header_text, step_spaces)
         if missing:
             raise ValueError(base_header.format_missing(missing, parameter_file))
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as e:
@@ -305,17 +216,17 @@ def main(argv=None):
 
     step_tuners = {}
     for s in steps:
-        kernels = base_header.step_kernels(header_text, spaces[s])
+        kernels = base_header.step_kernels(header_text, step_spaces[s])
         print(f"[INFO] Step {s} times {len(kernels)} kernels: {', '.join(k[len('krnl_'):] for k in kernels)}")
         try:
-            step_tuners[s] = StepTuner(s, spaces[s], backend, output_dir, startup, kernels=kernels)
+            step_tuners[s] = StepTuner(s, step_spaces[s], backend, output_dir, startup, kernels=kernels)
         except ValueError as e:
             print(f"[ERROR] {e}")
             return 1
     orchestrator = Orchestrator(output_dir, step_tuners, backend, parameter_file)
 
     print("\n========== baseline: default configuration ==========")
-    orchestrator.run_baseline(step_defaults(header_text, spaces, steps))
+    orchestrator.run_baseline(step_defaults(header_text, step_spaces, steps))
 
     for iteration in range(n_trials):
         print(f"\n========== iteration {iteration} / {n_trials} ==========")

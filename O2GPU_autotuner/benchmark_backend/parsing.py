@@ -9,6 +9,8 @@ import re
 import numpy as np
 import pandas as pd
 
+from O2GPU_autotuner import spaces
+
 # Last kernel of the TPC chain: used as event delimiter in the profiler trace.
 LAST_KERNEL = "krnl_GPUTPCCompressionGatherKernels_multiBlock"
 
@@ -26,12 +28,11 @@ def rewrite_header(text, kernels_config):
         blocks_per_sm == 0 drops the second value, None leaves it untouched)
       - "PAR_<NAME>" -> value  (rewrites `#define GPUCA_PAR_<NAME> <value>`)
     Lines that do not match any entry are returned unchanged.
-    Raises ValueError for a parameter of config.do_not_tune().
+    Raises ValueError for a parameter of spaces.do_not_tune().
     """
-    from O2GPU_autotuner import config
-    forbidden = sorted(set(kernels_config) & set(config.do_not_tune()))
+    forbidden = sorted(set(kernels_config) & set(spaces.do_not_tune()))
     if forbidden:
-        raise ValueError(f"Refusing to change {', '.join(forbidden)}: listed in {config.DO_NOT_TUNE_FILE}")
+        raise ValueError(f"Refusing to change {', '.join(forbidden)}: listed in {spaces.DO_NOT_TUNE_FILE}")
     macro_updates = {}
     kernel_updates = {}
     for key, value in kernels_config.items():

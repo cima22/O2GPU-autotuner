@@ -1,15 +1,8 @@
 import pytest
 
-from O2GPU_autotuner.tune import (
-    AMD_MARKER,
-    BUNDLED,
-    bundled_parameter_file,
-    check_dataset,
-    parse_time_budget,
-    resolve_parameter_file,
-    resolve_trials,
-    step_defaults,
-)
+from O2GPU_autotuner.base_header import AMD_MARKER, BUNDLED, bundled_parameter_file, resolve_parameter_file
+from O2GPU_autotuner.config import check_dataset
+from O2GPU_autotuner.tune import parse_time_budget, resolve_trials, step_defaults
 
 
 @pytest.mark.parametrize("text, seconds", [

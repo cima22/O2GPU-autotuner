@@ -7,8 +7,9 @@ import yaml
 from conftest import FIXTURES, FakeBackend, event_rows, make_trace
 
 from O2GPU_autotuner import base_header as bh
+from O2GPU_autotuner import config, tune
+from O2GPU_autotuner import spaces as tune_spaces
 from O2GPU_autotuner import step_finder as sf
-from O2GPU_autotuner import tune
 from O2GPU_autotuner.benchmark_backend.parsing import split_events
 from O2GPU_autotuner.step_tuner import StepTuner
 
@@ -209,6 +210,19 @@ def test_forbidden_unit_is_left_out_of_the_space_and_an_empty_step_is_not_writte
     assert any("Step E has nothing to tune" in n for n in result.notes)
 
 
+
+def test_kernels_without_a_template_entry_are_listed(tmp_path):
+    # A kernel with constraints (e.g. a fixed block size) needs a template entry: show which ones have none.
+    result = sf.find_steps(events_of([("A", 0, 10), ("C", 5, 15), ("E", 20, 30)]))
+    templates = {"A": {"block_size": {"type": "values", "values": [64, 128]}}}
+    sf.write_steps(str(tmp_path), result, templates, ["trace"], 0.01, 0.01)
+    notes = [n for n in result.notes if "default block-size range" in n]
+    assert notes == ["Step A_plus1: no template entry for C, so the default block-size range is used. Add an entry "
+                     "to a template tune space if a kernel needs constraints.",
+                     "Step E: no template entry for E, so the default block-size range is used. Add an entry "
+                     "to a template tune space if a kernel needs constraints."]
+
+
 # ---------------------------------------------------------------- tune spaces
 
 TEMPLATES = {"A": {"block_size": {"type": "values", "values": [64, 128]}}, "PAR_P": {"type": "values", "values": [0, 1]}}
@@ -224,7 +238,7 @@ def test_step_space_uses_templates_and_defaults():
 
 
 def test_bundled_templates_cover_the_tuned_entries():
-    templates, notes = sf.load_templates(str(tune.DEFAULTS_DIR).replace("defaults", "tune_spaces"))
+    templates, notes = sf.load_templates(config.DEFAULT_TUNE_SPACE_DIR)
     assert notes == []
     assert templates["CFDecodeZSDenseLink"]["block_size"]["type"] == "single"   # requires one warp: kept fixed
     assert "PAR_NEIGHBOURS_FINDER_UNROLL_GLOBAL" in templates
@@ -243,7 +257,7 @@ def test_write_steps(tmp_path):
     report = yaml.safe_load(open(tmp_path / "spaces" / sf.REPORT_FILE))
     assert [(s["name"], s["kept"]) for s in report["steps"]] == [("D", True), ("pair", True), ("E", False)]
     assert report["steps"][1]["overlaps"] == [["A", "B", 1]]
-    assert tune.discover_steps(str(tmp_path / "spaces")) == ["D", "pair"]   # the report is not a step
+    assert tune_spaces.discover_steps(str(tmp_path / "spaces")) == ["D", "pair"]   # the report is not a step
 
 
 def test_rewriting_replaces_the_previous_steps(tmp_path):
@@ -252,7 +266,7 @@ def test_rewriting_replaces_the_previous_steps(tmp_path):
     previous = sf.check_output_dir(out)
     result = sf.find_steps(events_of([("A", 0, 10), ("D", 5, 40)]))       # now A and D overlap
     write(tmp_path, result, previous)
-    assert tune.discover_steps(out) == ["A_plus1"]
+    assert tune_spaces.discover_steps(out) == ["A_plus1"]
     assert sf.membership_changes(previous, result.steps) == [
         "step A is no longer generated", "new step A_plus1", "step D is no longer generated"]
 
@@ -286,8 +300,8 @@ def test_main_on_a_real_amd_trace(tmp_path, capsys):
                     "--spaces-out", str(out)]) == 0
     printed = capsys.readouterr().out
     assert "3 events" in printed and "o2gpu-tune --tune-spaces" in printed
-    steps = tune.discover_steps(str(out))
-    spaces = tune.load_spaces(str(out), steps)
+    steps = tune_spaces.discover_steps(str(out))
+    spaces = tune_spaces.load_spaces(str(out), steps)
     assert "tracklet" in steps and "TrackletConstructor" in spaces["tracklet"]
     assert "PAR_NEIGHBOURS_FINDER_UNROLL_GLOBAL" in spaces["tracklet"]
     # what o2gpu-tune checks before tuning
@@ -356,12 +370,12 @@ def test_tune_finds_the_steps_once_per_output(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sf, "profile_views", profile)
     spaces, seconds = tune.auto_tune_spaces(None, str(header), header.read_text(), str(output), 0.01)
     assert spaces == str(output / "tune_spaces") and seconds is not None and len(calls) == 1
-    steps = tune.discover_steps(spaces)
+    steps = tune_spaces.discover_steps(spaces)
     assert "tracklet" in steps and "GMMergerFollowLoopers" in steps
     assert not (output / "times_raw.csv").exists() and (output / "tune_spaces" / "defaults_times_raw.csv").exists()
     # continued run: the same steps, no profiling
     assert tune.auto_tune_spaces(None, str(header), header.read_text(), str(output), 0.01) == (spaces, None)
-    assert len(calls) == 1 and tune.discover_steps(spaces) == steps
+    assert len(calls) == 1 and tune_spaces.discover_steps(spaces) == steps
 
 
 def test_automatic_steps_refuse_an_output_tuned_with_other_spaces(tmp_path):

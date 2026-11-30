@@ -11,7 +11,7 @@ import yaml
 from optuna.study import get_all_study_summaries
 from scipy import stats as sps
 
-from O2GPU_autotuner import config, deterministic, environment, o2_checks, tune
+from O2GPU_autotuner import config, deterministic, environment, o2_checks
 from O2GPU_autotuner.benchmark_backend.benchmarkBackend import BenchmarkBackend
 from O2GPU_autotuner.step_tuner import BASELINE_ATTR
 
@@ -241,7 +241,7 @@ def run_deterministic_check(det_dir, workdir, run_config, param_file, tuned_conf
     Writes deterministic_summary.yaml. Returns the Result."""
     if not os.path.isfile(os.path.join(det_dir, "ca")):
         raise ValueError(f"No ca in the deterministic build directory {det_dir}")
-    tune.check_dataset(det_dir, run_config["dataset"])
+    config.check_dataset(det_dir, run_config["dataset"])
     o2_checks.warn_about_bugs(det_dir, environment.find_o2_dir(det_dir), run_config.get("backend"))
     backend = backend_factory(workdir, backend=str(run_config["backend"]), num_runs=1, env=env, ca_dir=det_dir, gpu=gpu)
     backend.dataset = run_config["dataset"]

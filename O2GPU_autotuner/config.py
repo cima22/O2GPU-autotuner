@@ -21,7 +21,6 @@ GPU_VAR = "TUNER_GPU"
 DEFAULT_WORKDIR = os.path.join(PACKAGE_DIR, "..", "..", "standalone")
 DEFAULT_TUNE_SPACE_DIR = os.path.join(PACKAGE_DIR, "tune_spaces")
 RUN_CONFIG = "run_config.yaml"
-DO_NOT_TUNE_FILE = os.path.join(PACKAGE_DIR, "do_not_tune.yaml")
 LOG_DIR = "logs"                          # <output>/logs: every log of a run
 
 
@@ -30,19 +29,6 @@ def setting(cli_value, var, default=None):
     if cli_value is not None:
         return cli_value
     return os.environ.get(var) or default
-
-
-def do_not_tune(path=None):
-    """{tune-space entry name: reason} of the parameters never tuned (do_not_tune.yaml)."""
-    with open(path or DO_NOT_TUNE_FILE) as f:
-        return {str(k): str(v).strip() for k, v in (yaml.safe_load(f) or {}).items()}
-
-
-def forbidden_entries(spaces, forbidden=None):
-    """[(step, entry, reason)] of the entries of `spaces` ({step: tune space}) that must not be tuned."""
-    forbidden = do_not_tune() if forbidden is None else forbidden
-    return [(step, entry, forbidden[entry]) for step, space in spaces.items() for entry in (space or {})
-            if entry in forbidden]
 
 
 def log_dir(output_dir):
@@ -66,8 +52,20 @@ def output_dir(cli_value=None):
 
 
 def dataset(cli_value=None):
-    """None when neither --dataset nor $TUNER_DATASET is given (tune.check_dataset then lists the available ones)."""
+    """None when neither --dataset nor $TUNER_DATASET is given (check_dataset then lists the available ones)."""
     return setting(cli_value, DATASET_VAR)
+
+
+def check_dataset(workdir, dataset):
+    """`ca -e <dataset>` reads <workdir>/events/<dataset>/. Raises ValueError listing the available datasets if none
+    is given or it does not exist (otherwise every benchmark run fails with "Error reading event config file")."""
+    events = os.path.join(workdir, "events")
+    if dataset and os.path.isdir(os.path.join(events, dataset)):
+        return
+    available = sorted(d for d in os.listdir(events) if os.path.isdir(os.path.join(events, d))) if os.path.isdir(events) else []
+    problem = f"Dataset '{dataset}' not found: no directory {os.path.join(events, dataset)}." if dataset else "No dataset given."
+    raise ValueError(f"{problem} Available: {', '.join(available) or 'none'}. "
+                     f"Pass --dataset <name> or set {DATASET_VAR}.")
 
 
 def parameter_file(cli_value=None):

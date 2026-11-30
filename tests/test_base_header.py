@@ -5,7 +5,8 @@ import pytest
 from conftest import FIXTURES
 
 from O2GPU_autotuner import base_header as bh
-from O2GPU_autotuner import config, tune
+from O2GPU_autotuner import config
+from O2GPU_autotuner import spaces as tune_spaces
 from O2GPU_autotuner.benchmark_backend.parsing import rewrite_header
 
 PRINTED = (FIXTURES / "amd" / "ca_print_launch_bounds.txt").read_text()
@@ -50,7 +51,7 @@ def generated():
 
 @pytest.fixture(scope="module")
 def spaces():
-    return tune.load_spaces(config.tune_space_dir(), tune.discover_steps(config.tune_space_dir()))
+    return tune_spaces.load_spaces(config.tune_space_dir(), tune_spaces.discover_steps(config.tune_space_dir()))
 
 
 # ---------------------------------------------------------------- parsing ca's printout
@@ -179,7 +180,7 @@ def test_tune_spaces_match_generated_header(generated, spaces):
 
 @pytest.mark.parametrize("vendor", ["amd", "nvidia"])
 def test_tune_spaces_match_bundled_headers(vendor, spaces):
-    with open(tune.bundled_parameter_file(vendor)) as f:
+    with open(bh.bundled_parameter_file(vendor)) as f:
         assert bh.missing_names(f.read(), spaces) == []
 
 
@@ -211,7 +212,7 @@ def o2_checkout(tmp_path):
 
 
 def test_generate_base_header(tmp_path, spaces):
-    path = tune.generate_base_header(PrintingBackend(PRINTED), str(tmp_path), o2_checkout(tmp_path))
+    path = bh.generate_base_header(PrintingBackend(PRINTED), str(tmp_path), o2_checkout(tmp_path))
     assert path == str(tmp_path / "baseParams.h")
     text = (tmp_path / "baseParams.h").read_text()
     assert "GPUCA_PAR_CF_SCAN_WORKGROUP_SIZE" in dict(bh.parse_defines(text))["GPUCA_LB_GPUTPCCFStreamCompaction_scanUp"]
@@ -223,14 +224,14 @@ def test_generate_base_header(tmp_path, spaces):
 def test_generate_base_header_ca_failure(tmp_path):
     out = "AMD_EUS_PER_CU not set in the parameters provided for the AMD GPU\nterminate called\n"
     with pytest.raises(ValueError, match="(?s)launch bounds.*AMD_EUS_PER_CU not set.*--parameter-file bundled"):
-        tune.generate_base_header(PrintingBackend(out), str(tmp_path), o2_checkout(tmp_path))
+        bh.generate_base_header(PrintingBackend(out), str(tmp_path), o2_checkout(tmp_path))
 
 
 def test_generate_base_header_needs_o2_csv(tmp_path):
     with pytest.raises(ValueError, match="GPUParameters.csv"):
-        tune.generate_base_header(PrintingBackend(PRINTED), str(tmp_path), str(tmp_path / "no-O2"))
+        bh.generate_base_header(PrintingBackend(PRINTED), str(tmp_path), str(tmp_path / "no-O2"))
     with pytest.raises(ValueError, match="O2 checkout unknown"):
-        tune.generate_base_header(PrintingBackend(PRINTED), str(tmp_path), None)
+        bh.generate_base_header(PrintingBackend(PRINTED), str(tmp_path), None)
 
 
 # ---------------------------------------------------------------- defaults of the tune spaces (baseline trial)
@@ -253,7 +254,7 @@ def test_default_config_of_tune_spaces(generated, spaces):
 
 @pytest.mark.parametrize("vendor", ["amd", "nvidia"])
 def test_default_config_of_bundled_headers(vendor, spaces):
-    with open(tune.bundled_parameter_file(vendor)) as f:
+    with open(bh.bundled_parameter_file(vendor)) as f:
         text = f.read()
     for step, space in spaces.items():
         assert bh.default_config(text, space)[1] == [], step
