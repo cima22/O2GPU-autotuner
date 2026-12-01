@@ -24,7 +24,7 @@ def sample(t):
 @pytest.mark.parametrize("vendor, warp", [("nvidia", 32), ("amd", 64)])
 def test_range_block_sizes_respect_warp_and_limits(tmp_path, vendor, warp):
     t = tuner(tmp_path, {"K": RANGE}, vendor, warp)
-    lim = t.backend.GPUlimits
+    lim = t.backend.limits
     for _ in range(40):
         sample(t)
         bs = t.params["K"]["block_size"]
@@ -98,7 +98,7 @@ def test_cache_limit_keeps_minimum(tmp_path):
     for bs in (512, 256, 768):
         t.params["K"]["block_size"] = bs
         t.update_cache_block_size_limit("K")
-    assert t.cache_block_size_limit["K"] == 256 - t.backend.warpSize
+    assert t.cache_block_size_limit["K"] == 256 - t.backend.warp_size
 
 
 def test_cache_limit_ignores_kernel_without_block_size(tmp_path):
@@ -148,7 +148,7 @@ UNROLL = {"type": "values", "values": [2, 4, 8]}
 
 def amd_tuner(tmp_path, space, **kw):
     t = tuner(tmp_path, space, "amd", 64, **kw)
-    t.backend.GPUlimits = dict(MI50)
+    t.backend.limits = dict(MI50)
     return t
 
 
@@ -243,7 +243,7 @@ def test_unknown_types_raise(tmp_path):
 ])
 def test_baseline_blocks_over_the_cap(tmp_path, vendor, blocks, expected):
     t = tuner(tmp_path, {"K": RANGE}, vendor, 64)
-    t.backend.GPUlimits = dict(MI50)
+    t.backend.limits = dict(MI50)
     t.set_baseline({"K": {"block_size": 64, "blocks_per_sm": blocks}})
     t.record_baseline(1.0)
     assert bpsm_from_fraction(t.study.trials[0].params["K_blocks_per_sm_fraction"], 24) == expected

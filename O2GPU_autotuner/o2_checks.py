@@ -4,9 +4,12 @@ The GPU libraries of the standalone build embed the source their RTC compiles (G
 the code ca really runs is read from them. Without a library holding that source, the O2 checkout of the build is read
 instead, which may differ from what was built.
 """
+import logging
 import os
 import re
 from dataclasses import dataclass
+
+log = logging.getLogger(__name__)
 
 LIBRARIES = {"amd": "libGPUTrackingHIP.so", "nvidia": "libGPUTrackingCUDA.so"}
 
@@ -71,9 +74,9 @@ def warn_about_bugs(workdir, o2_dir=None, backend=None):
     """Print an alarm for each O2 bug of the ca build in `workdir`. Returns the number of bugs found."""
     found, notes = find_bugs(workdir, o2_dir, backend)
     for note in notes:
-        print(f"[INFO] {note}")
+        log.info(note)
     for bug, where in found:
         bar = "!" * 100
-        print(f"[WARN] {bar}\n[WARN] This ca build has the O2 {bug.name} bug (found in {where}).\n"
-              f"[WARN] {bug.effect}\n[WARN] {bar}")
+        log.warning(f"{bar}\n[WARN] This ca build has the O2 {bug.name} bug (found in {where}).\n"
+                    f"[WARN] {bug.effect}\n[WARN] {bar}")
     return len(found)

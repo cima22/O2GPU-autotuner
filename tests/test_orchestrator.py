@@ -1,10 +1,12 @@
 """Failure paths of one tuning iteration. None of them may stop the tuning loop."""
 import math
+import re
 
 import pytest
 from conftest import FakeBackend
 from optuna.trial import TrialState
 
+from O2GPU_autotuner import config
 from O2GPU_autotuner.orchestrator import Orchestrator
 from O2GPU_autotuner.step_tuner import StepTuner
 
@@ -19,7 +21,7 @@ SPACES = {
 def setup(tmp_path):
     be = FakeBackend()
     tuners = {n: StepTuner(n, s, be, str(tmp_path), startup=1, storage=None) for n, s in SPACES.items()}
-    return Orchestrator(str(tmp_path), tuners, be, "hdr.h"), tuners, be
+    return Orchestrator(tuners, be, "hdr.h"), tuners, be
 
 
 def last(tuners, name):
@@ -121,24 +123,27 @@ def test_recovers_after_failures(setup):
     assert len(tuners["tracklet"].study.trials) == 3
 
 
-def test_log_written(setup, tmp_path):
+def test_messages_reach_the_log_file_with_timestamps(setup, tmp_path, capsys):
     orch, _, be = setup
+    config.setup_logging(str(tmp_path / "tune.log"))
     be.bench_fail = True
     orch.run_iteration()
-    log = (tmp_path / "logs" / "tune.log").read_text()
-    assert "Benchmark failed" in log
+    assert "Benchmark failed" in capsys.readouterr().out
+    line = next(line for line in (tmp_path / "tune.log").read_text().splitlines() if "Benchmark failed" in line)
+    assert re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d INFO Benchmark failed", line)
 
 
-def test_unattributable_rtc_failure_shows_log_tail(setup, tmp_path):
+def test_unattributable_rtc_failure_shows_log_tail(setup, tmp_path, capsys):
     # Regression: tune.log said only "return code -6"; the reason (wrong parameter header) was in rtc.log.
     orch, tuners, be = setup
-    (tmp_path / "logs" / "rtc.log").write_text("AMD_EUS_PER_CU not set in the parameters provided for the AMD GPU\n"
+    be.rtc_log = str(tmp_path / "rtc.log")
+    (tmp_path / "rtc.log").write_text("AMD_EUS_PER_CU not set in the parameters provided for the AMD GPU\n"
                                       "terminate called after throwing an instance of 'std::exception'\n")
     be.rtc_plan = [RuntimeError("Benchmark crashed with return code -6")]
     be.detect = set()
     orch.run_iteration()
-    log = (tmp_path / "logs" / "tune.log").read_text()
-    assert "Last lines of rtc.log" in log and "AMD_EUS_PER_CU not set" in log
+    out = capsys.readouterr().out
+    assert "[WARN] Could not detect failing kernels" in out and "AMD_EUS_PER_CU not set" in out
 
 
 # ---------------------------------------------------------------- baseline (trial 0)
@@ -173,7 +178,7 @@ def test_baseline_only_for_steps_with_defaults(setup):
 
 
 @pytest.mark.parametrize("failure", ["rtc", "benchmark"])
-def test_baseline_failure_does_not_stop_the_tuning(setup, tmp_path, failure):
+def test_baseline_failure_does_not_stop_the_tuning(setup, capsys, failure):
     orch, tuners, be = setup
     if failure == "rtc":
         be.rtc_plan = [RuntimeError("RTC failed")]
@@ -181,7 +186,7 @@ def test_baseline_failure_does_not_stop_the_tuning(setup, tmp_path, failure):
         be.bench_fail = True
     assert orch.run_baseline(DEFAULTS) == 0
     assert all(t.study.trials == [] for t in tuners.values())
-    assert "[WARN] The default configuration failed" in (tmp_path / "logs" / "tune.log").read_text()
+    assert "[WARN] The default configuration failed" in capsys.readouterr().out
     be.bench_fail = False
     orch.run_iteration()
     assert all(last(tuners, n)[0] == TrialState.COMPLETE for n in SPACES)
@@ -205,7 +210,7 @@ def linked_setup(tmp_path):
     kernels = {"mergerTrackFit": {f"krnl_GPUTPCGMMergerTrackFit{v}": "GMMergerTrackFit" for v in ("", "_def", "_rebuild", "_retry")},
                "tracklet": {"krnl_GPUTPCTrackletConstructor": "TrackletConstructor", "krnl_GPUTPCScan": "PAR_X"}}
     tuners = {n: StepTuner(n, s, be, str(tmp_path), startup=1, storage=None, kernels=kernels[n]) for n, s in spaces.items()}
-    return Orchestrator(str(tmp_path), tuners, be, "hdr.h"), tuners, be
+    return Orchestrator(tuners, be, "hdr.h"), tuners, be
 
 
 def test_failing_linked_kernel_is_attributed_to_its_step(tmp_path):

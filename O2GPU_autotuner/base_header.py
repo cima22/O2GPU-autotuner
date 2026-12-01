@@ -13,6 +13,7 @@ ceil(maxThreads * minBlocks / (AMD_EUS_PER_CU * WARP_SIZE)). waves_to_min_blocks
 """
 import csv
 import difflib
+import logging
 import os
 import re
 from collections import Counter
@@ -20,6 +21,8 @@ from collections import Counter
 import yaml
 
 from O2GPU_autotuner import config, spaces
+
+log = logging.getLogger(__name__)
 
 PRINT_MARKER = "RTC Launch Bounds:"
 PRINT_OPTION = ["--RTCTECHprintLaunchBounds", "2"]
@@ -319,14 +322,14 @@ def generate_base_header(backend, output_dir, o2_dir):
     """Write <output_dir>/baseParams.h from the defaults of this ca build on this GPU, with the links between
     parameters restored (see base_header). Returns its path. Raises ValueError if that is not possible."""
     output = backend.print_launch_bounds()
-    log = os.path.join(config.log_dir(output_dir), "ca_launch_bounds.log")
-    with open(log, "w") as f:
+    log_path = os.path.join(config.log_dir(output_dir), "ca_launch_bounds.log")
+    with open(log_path, "w") as f:
         f.write(output)
     try:
         defines, notes = waves_to_min_blocks(parse_printed_defines(output))
     except ValueError as e:
         tail = "".join("\n    " + line for line in output.strip().splitlines()[-5:])
-        raise ValueError(f"{e}. Last lines of its output (all of it in {log}):{tail}\n"
+        raise ValueError(f"{e}. Last lines of its output (all of it in {log_path}):{tail}\n"
                          "To use a header instead: --parameter-file <header>.") from e
     csv_path = os.path.join(o2_dir, CSV_IN_O2) if o2_dir else None
     if not csv_path or not os.path.isfile(csv_path):
@@ -336,9 +339,9 @@ def generate_base_header(backend, output_dir, o2_dir):
     links = merge_links(csv_links(csv_path), load_groups())
     text, link_notes = build_header(defines, links)
     for note in notes + link_notes:
-        print(f"[INFO] {note}")
+        log.info(note)
     path = os.path.join(output_dir, HEADER_NAME)
     with open(path, "w") as f:
         f.write(text)
-    print(f"[INFO] Base parameters generated from ca's defaults ({len(defines)} values, links from {csv_path}): {path}")
+    log.info(f"Base parameters generated from ca's defaults ({len(defines)} values, links from {csv_path}): {path}")
     return path

@@ -24,14 +24,17 @@ tune-space name, variants of one kernel class the class name, anything else <fir
 import argparse
 import copy
 import datetime
+import logging
 import os
 import subprocess
 from dataclasses import dataclass, field
 
 import yaml
 
-from O2GPU_autotuner import base_header, config, environment, spaces, traces
+from O2GPU_autotuner import base_header, config, spaces, traces
 from O2GPU_autotuner.backend import add_run_options, prepare_run
+
+log = logging.getLogger(__name__)
 
 NAMES_FILE = "_step_names.yaml"      # {step name: anchor unit}
 PAR_FILE = "_par_kernels.yaml"       # {PAR_X: unit whose step tunes it}
@@ -342,8 +345,8 @@ def format_result(result, threshold):
 def profile_views(backend, parameter_file):
     """Run ca once under the profiler with the values of `parameter_file` (dataset and events: those of `backend`).
     Returns (trace views, trace file)."""
-    print(f"[INFO] Profiling ca with the defaults of {parameter_file} on dataset {backend.dataset} ...")
-    backend.update_param_file({}, parameter_file, log_file=backend.benchmark_backend_log)
+    log.info(f"Profiling ca with the defaults of {parameter_file} on dataset {backend.dataset} ...")
+    backend.update_param_file({}, parameter_file)
     backend.rtc()
     backend.profile_benchmark()
     return backend.trace_views(), backend.trace_file
@@ -364,10 +367,10 @@ def find_and_write(views, header_text, template_dir, spaces_out, sources, thresh
                         par_units=load_mapping(os.path.join(template_dir, PAR_FILE)), forbidden=forbidden)
     result.notes[:0] = template_notes
     written = write_steps(spaces_out, result, templates, sources, threshold, previous, forbidden)
-    print(format_result(result, threshold))
+    log.info(format_result(result, threshold))
     for note in result.notes:
-        print(f"[NOTE] {note}")
-    print(f"\n[INFO] {len(written)} tune spaces written to {spaces_out} (report: {REPORT_FILE}).")
+        log.info(f"Note: {note}")
+    log.info(f"\n{len(written)} tune spaces written to {spaces_out} (report: {REPORT_FILE}).")
     return written
 
 
@@ -394,7 +397,7 @@ def parse_args(argv=None):
 
 
 def main(argv=None):
-    environment.line_buffered_output()
+    config.setup_logging()
     args = parse_args(argv)
     output_dir = os.path.realpath(args.output)
     spaces_out = os.path.realpath(args.spaces_out or os.path.join(output_dir, "tune_spaces"))
@@ -417,9 +420,9 @@ def main(argv=None):
             header_text = f.read()
         find_and_write(views, header_text, template_dir, spaces_out, sources, args.threshold)
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as e:
-        print(f"[ERROR] {e}")
+        log.error(e)
         return 1
-    print(f"[INFO] Tune them with:\n  o2gpu-tune --tune-spaces {spaces_out} ...")
+    log.info(f"Tune them with:\n  o2gpu-tune --tune-spaces {spaces_out} ...")
     return 0
 
 

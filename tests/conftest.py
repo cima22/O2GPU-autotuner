@@ -9,7 +9,7 @@ import optuna
 import pandas as pd
 import pytest
 
-from O2GPU_autotuner import base_header
+from O2GPU_autotuner import base_header, config
 from O2GPU_autotuner.traces import LAST_KERNEL, TRACE_COLUMNS
 
 optuna.logging.set_verbosity(optuna.logging.ERROR)
@@ -30,16 +30,17 @@ class FakeBackend:
     """Stands in for BenchmarkBackend. Failures are scripted per call:
       rtc_plan     list consumed by rtc(): an exception instance raises, None succeeds
       bench_fail   profile_benchmark() raises RuntimeError
-      detect       set returned by detectFailingKernels()
+      detect       set returned by detect_failing_kernels()
       step_value   busy time returned by busy_times_ms() for any kernels
       wall_times   {dump_path: [array, array, ...]} consumed by get_sync_wall_times()
     Every call is recorded in `calls`.
     """
 
     def __init__(self, vendor="nvidia", warp=32):
-        self.backend = vendor
-        self.warpSize = warp
-        self.GPUlimits = {"max_threads_per_sm": 2048, "max_threads_per_block": 1024, "max_blocks_per_sm": 32}
+        self.vendor = vendor
+        self.warp_size = warp
+        self.rtc_log = "rtc.log"
+        self.limits = {"max_threads_per_sm": 2048, "max_threads_per_block": 1024, "max_blocks_per_sm": 32}
         self.rtc_plan = []
         self.bench_fail = False
         self.detect = set()
@@ -52,7 +53,7 @@ class FakeBackend:
         self.dataset = None
         self.num_events = None
 
-    def update_param_file(self, kernels_config, filename, modified_header_path=None, dump_path=None, log_file=None):
+    def update_param_file(self, kernels_config, filename, modified_header_path=None, dump_path=None):
         self.calls.append(("update_param_file", dict(kernels_config)))
         self.compiled_configs.append(dict(kernels_config))
         for path in (modified_header_path, dump_path):
@@ -60,13 +61,13 @@ class FakeBackend:
                 Path(path).write_text(repr(sorted(kernels_config.items())))
                 self.written.append(path)
 
-    def rtc(self, dump=None, rtc_cache=True, log_file=None):
+    def rtc(self):
         self.calls.append(("rtc",))
         err = self.rtc_plan.pop(0) if self.rtc_plan else None
         if err is not None:
             raise err
 
-    def detectFailingKernels(self, log_file):
+    def detect_failing_kernels(self):
         return set(self.detect)
 
     def profile_benchmark(self, *args, **kwargs):
@@ -90,6 +91,14 @@ class FakeBackend:
 @pytest.fixture
 def fake_backend():
     return FakeBackend()
+
+
+@pytest.fixture(autouse=True)
+def _log_to_stdout():
+    """The tuner's messages go to stdout, as in a real run (tests read them with capsys)."""
+    config.setup_logging()
+    yield
+    config.setup_logging()     # close a log file a command under test opened
 
 
 @pytest.fixture(autouse=True)

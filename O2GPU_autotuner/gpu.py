@@ -1,8 +1,11 @@
 """The GPU of the node: its vendor (AMD or NVIDIA, from sysfs) and the limits the tuner samples launch bounds within."""
 import glob
+import logging
 import os
 import subprocess
 import tempfile
+
+log = logging.getLogger(__name__)
 
 PCI_VENDORS = {"0x10de": "nvidia", "0x1002": "amd"}
 GPU_PCI_CLASSES = ("0x03", "0x12")      # display controllers, processing accelerators
@@ -66,8 +69,8 @@ def detect_vendor(drm_root="/sys/class/drm", pci_root="/sys/bus/pci/devices"):
     vendors = {PCI_VENDORS[i] for i in ids if i in PCI_VENDORS}
     if len(vendors) == 1:
         return vendors.pop()
-    print(f"[WARN] GPU vendor: {' and '.join(sorted(vendors)) or 'no AMD or NVIDIA GPU'} found in {drm_root} and "
-          f"{pci_root}.")
+    log.warning(f"GPU vendor: {' and '.join(sorted(vendors)) or 'no AMD or NVIDIA GPU'} found in {drm_root} and "
+                f"{pci_root}.")
     return None
 
 
@@ -90,8 +93,8 @@ def device_query(vendor, env=None, device=0, timeout=300):
                 raise ValueError(f"unexpected output {out.strip()!r}")
             return dict(zip(DEVICE_FIELDS, values))
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, OSError) as e:
-            print(f"[WARN] Could not query the properties of GPU {device} with {compiler} ({_describe_failure(e)}); "
-                  f"using defaults.{_stderr_tail(e)}")
+            log.warning(f"Could not query the properties of GPU {device} with {compiler} ({_describe_failure(e)}); "
+                        f"using defaults.{_stderr_tail(e)}")
             return None
 
 

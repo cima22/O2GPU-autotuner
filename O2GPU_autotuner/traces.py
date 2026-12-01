@@ -2,10 +2,13 @@
 kernels per event. Pure functions on files and tables: nothing runs ca or a profiler here.
 """
 import json
+import logging
 import re
 
 import numpy as np
 import pandas as pd
+
+log = logging.getLogger(__name__)
 
 # Last kernel of the TPC chain: used as event delimiter in the profiler trace.
 LAST_KERNEL = "krnl_GPUTPCCompressionGatherKernels_multiBlock"
@@ -41,7 +44,7 @@ def parse_nvidia_trace(path):
             try:
                 row = json.loads(line)
             except json.JSONDecodeError:
-                print("Skipping malformed line:", line[:80])
+                log.warning(f"Skipping malformed line of {path}: {line[:80]}")
                 continue
             if not isinstance(row, dict):
                 continue

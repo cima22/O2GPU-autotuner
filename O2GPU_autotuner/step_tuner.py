@@ -115,7 +115,7 @@ class StepTuner:
     # ------------------------------------------------------------ search space
 
     def _par_distribution(self, param_name, spec):
-        warp = self.backend.warpSize
+        warp = self.backend.warp_size
         if spec["type"] == "range":
             return IntDistribution(spec["min"], spec["max"])
         if spec["type"] == "values":
@@ -123,7 +123,7 @@ class StepTuner:
         if spec["type"] == "block_size_range":
             effective_max = spec.get("max_value")
             if effective_max == "max_block_size":
-                effective_max = self.backend.GPUlimits["max_threads_per_block"]
+                effective_max = self.backend.limits["max_threads_per_block"]
                 if effective_max < spec["min"] * warp:
                     raise optuna.TrialPruned()
             return IntDistribution(spec["min"] * warp, effective_max, step=spec.get("step", 1) * warp)
@@ -132,14 +132,14 @@ class StepTuner:
     def _block_size_distribution(self, param_name, bs_spec):
         """Distribution of the block size of a kernel, or None for "single" (not sampled).
         Raises optuna.TrialPruned when the block-size cap leaves no value."""
-        warp = self.backend.warpSize
+        warp = self.backend.warp_size
         cached_max = self.cache_block_size_limit.get(param_name)
         if bs_spec["type"] == "single":
             return None
         if bs_spec["type"] == "range":
             effective_max = bs_spec.get("max_value")
             if effective_max == "max_block_size":
-                effective_max = int(self.backend.GPUlimits["max_threads_per_block"])
+                effective_max = int(self.backend.limits["max_threads_per_block"])
             if cached_max is not None:
                 effective_max = min(effective_max, cached_max)
             if effective_max < bs_spec["min"] * warp:
@@ -155,7 +155,7 @@ class StepTuner:
         raise ValueError(f"Unknown block_size type '{bs_spec['type']}' for {param_name}")
 
     def _max_bpsm(self, block_size):
-        lim = self.backend.GPUlimits
+        lim = self.backend.limits
         return min(lim["max_threads_per_sm"] // block_size, lim["max_blocks_per_sm"])
 
     # ------------------------------------------------------------ sampling
@@ -174,10 +174,10 @@ class StepTuner:
             raise ValueError(f"block_size not defined for {param_name}")
         distribution = self._block_size_distribution(param_name, bs_spec)
         if distribution is None:
-            block_size = bs_spec["values"][self.backend.backend]
+            block_size = bs_spec["values"][self.backend.vendor]
         else:
             block_size = self._suggest(f"{param_name}_block_size", distribution)
-        block_size = (block_size // self.backend.warpSize) * self.backend.warpSize
+        block_size = (block_size // self.backend.warp_size) * self.backend.warp_size
         min_blocks_per_sm = self._sample_kernel_bpsm(param_name, block_size)
         self.trial.set_user_attr(f"{param_name}_block_size", block_size)
         self.trial.set_user_attr(f"{param_name}_blocks_per_sm", min_blocks_per_sm)
@@ -208,7 +208,7 @@ class StepTuner:
         Its params are the closest values the sampler can produce: a default can be outside the search space, e.g.
         AMD defaults asking for more min blocks per CU than fit (960, 8 on the MI50: at most 2 blocks of 960
         threads). The user attributes hold the exact defaults, which o2gpu-analyze writes if this trial is the best."""
-        lim = self.backend.GPUlimits
+        lim = self.backend.limits
         params, distributions, attrs = {}, {}, {BASELINE_ATTR: True}
         for name, spec in self.config.items():
             if name.startswith("PAR_"):
@@ -225,7 +225,7 @@ class StepTuner:
                 params[f"{name}_block_size"], distributions[f"{name}_block_size"] = sampled_block_size, distribution
             max_bpsm = self._max_bpsm(sampled_block_size)
             if max_bpsm >= 1:   # the fraction giving `sampled` blocks per SM in _sample_kernel_bpsm
-                if self.backend.backend == "amd" and block_size * blocks_per_sm > lim["max_threads_per_sm"]:
+                if self.backend.vendor == "amd" and block_size * blocks_per_sm > lim["max_threads_per_sm"]:
                     # More waves per EU than the hardware has: hipcc ignores the request (with a -Wpass-failed
                     # warning), so the code is the same as with no minimum (checked on the MI50: 960, 8 = 960).
                     sampled = 0
@@ -243,6 +243,6 @@ class StepTuner:
         current_block_size = self.params.get(kernel_name, {}).get("block_size")
         if current_block_size is None:
             return
-        limit = current_block_size - self.backend.warpSize   # the failing size itself is excluded
+        limit = current_block_size - self.backend.warp_size   # the failing size itself is excluded
         previous = self.cache_block_size_limit.get(kernel_name)
         self.cache_block_size_limit[kernel_name] = limit if previous is None else min(previous, limit)

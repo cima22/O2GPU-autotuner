@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import logging
 import os
 from dataclasses import asdict, dataclass
 
@@ -14,6 +15,8 @@ from scipy import stats as sps
 from O2GPU_autotuner import config, deterministic, environment, o2_checks
 from O2GPU_autotuner.backend import BenchmarkBackend
 from O2GPU_autotuner.step_tuner import BASELINE_ATTR
+
+log = logging.getLogger(__name__)
 
 DEFAULT = "default"
 OPTIMIZED = "optimized"
@@ -167,25 +170,21 @@ def extract_best_configs(workdir):
         try:
             study_name, value, params, user_attrs = load_best_from_db(db_path)
         except Exception as e:
-            print(f"[ERROR] Failed reading {db}: {e}")
+            log.error(f"Failed reading {db}: {e}")
             continue
-        print(f"{db}:")
-        print(f"  study: {study_name}")
-        print(f"  best value: {value}")
-        print(f"  params: {params}")
-        print(f"  user attrs: {user_attrs}")
-        if user_attrs.get(BASELINE_ATTR):
-            print("  -> the best trial is the default configuration: this step keeps its defaults")
-        print()
+        default = ("\n  -> the best trial is the default configuration: this step keeps its defaults"
+                   if user_attrs.get(BASELINE_ATTR) else "")
+        log.info(f"{db}:\n  study: {study_name}\n  best value: {value}\n  params: {params}\n"
+                 f"  user attrs: {user_attrs}{default}\n")
         for k, v in params.items():
             if k in merged_config:
-                print(f"[WARNING] Overwriting key: {k}")
+                log.warning(f"Overwriting key: {k}")
             merged_config[k] = v
         for k, v in user_attrs.items():
             if k == BASELINE_ATTR:
                 continue
             if k in merged_user_attrs:
-                print(f"[WARNING] Overwriting key: {k}")
+                log.warning(f"Overwriting key: {k}")
             merged_user_attrs[k] = v
     return merged_config, merged_user_attrs
 
@@ -200,7 +199,7 @@ def measure_interleaved(backend, dumps, repeats, warmup=1):
     are not independent samples of the same quantity). Returns (samples, rows)."""
     for w in range(warmup):
         for label in (DEFAULT, OPTIMIZED):
-            print(f"[INFO] Warm-up {w + 1}/{warmup}: {label}")
+            log.info(f"Warm-up {w + 1}/{warmup}: {label}")
             backend.get_sync_wall_times(dump=dumps[label])
     samples = {DEFAULT: [], OPTIMIZED: []}
     rows = []
@@ -213,7 +212,7 @@ def measure_interleaved(backend, dumps, repeats, warmup=1):
             samples[label].append(value)
             rows.append({"round": r, "position": position, "config": label, "mean_wall_time_ms": value,
                          "n_values": int(wall_times.size), "wall_times_ms": " ".join(f"{x:.3f}" for x in wall_times)})
-            print(f"[INFO] Round {r + 1}/{repeats} {label:9s}: {value:.3f} ms")
+            log.info(f"Round {r + 1}/{repeats} {label:9s}: {value:.3f} ms")
     return samples, rows
 
 def write_validation(workdir, rows, comparison):
@@ -245,14 +244,13 @@ def run_deterministic_check(det_dir, workdir, run_config, param_file, tuned_conf
     backend.update_param_file(tuned_config, param_file, dump_path=dumps[OPTIMIZED])
     lines = deterministic.run_checks(backend, dumps, config.log_dir(workdir))
     result = deterministic.compare(lines)
-    print()
-    print(deterministic.format_report(result, det_dir))
+    log.info("\n" + deterministic.format_report(result, det_dir))
     summary = os.path.join(workdir, "deterministic_summary.yaml")
     with open(summary, "w") as f:
         yaml.safe_dump({"build": det_dir, "verdict": result.verdict, "compared_with": result.compared_with,
                         "differences": [list(d) for d in result.differences], "results": result.lines}, f,
                        sort_keys=False)
-    print(f"[INFO] Deterministic check: {summary}\n")
+    log.info(f"Deterministic check: {summary}\n")
     return result
 
 
@@ -294,11 +292,11 @@ def parse_args(argv=None):
     return args
 
 def main(argv=None, backend_factory=BenchmarkBackend):
-    environment.line_buffered_output()
     args = parse_args(argv)
     workdir = os.path.realpath(args.directory)
+    config.setup_logging(os.path.join(config.log_dir(workdir), "analyze.log") if os.path.isdir(workdir) else None)
     if not os.path.isdir(workdir):
-        print(f"[ERROR] Not a directory: {workdir}")
+        log.error(f"Not a directory: {workdir}")
         return 1
     try:
         run_config = config.load_run_config(workdir)
@@ -306,17 +304,17 @@ def main(argv=None, backend_factory=BenchmarkBackend):
         gpu = config.gpu(args.gpu) if args.gpu is not None else run_config["gpu"]
         child_env, _ = environment.resolve_and_load(args.env_setup or run_config["env_setup"], ca_dir)
     except (FileNotFoundError, RuntimeError, ValueError) as e:
-        print(f"[ERROR] {e}")
+        log.error(e)
         return 1
     o2_checks.warn_about_bugs(ca_dir, environment.find_o2_dir(ca_dir), run_config["backend"])
-    print("\n========== EXTRACTING BEST CONFIGS ==========\n")
+    log.info("\n========== EXTRACTING BEST CONFIGS ==========\n")
     try:
         merged_config, merged_user_attrs = extract_best_configs(workdir)
     except FileNotFoundError as e:
-        print(f"[ERROR] {e}")
+        log.error(e)
         return 1
 
-    print("\n========== WRITING PARAM FILE ==========\n")
+    log.info("\n========== WRITING PARAM FILE ==========\n")
     dumps = {DEFAULT: os.path.join(workdir, "default.par"), OPTIMIZED: os.path.join(workdir, "optimized.par")}
     header_path = os.path.join(workdir, "optimized.h")
     param_file = os.path.realpath(str(run_config["parameter_file"]))
@@ -327,31 +325,30 @@ def main(argv=None, backend_factory=BenchmarkBackend):
                                   num_events=run_config["nEvents"])
         backend.update_param_file({}, param_file, dump_path=dumps[DEFAULT])
         backend.update_param_file(reshaped_config, param_file, modified_header_path=header_path, dump_path=dumps[OPTIMIZED])
-        print(f"[INFO] Parameter file written to: {header_path}")
-        print(f"[INFO] Dump written to: {dumps[OPTIMIZED]}")
+        log.info(f"Parameter file written to: {header_path}")
+        log.info(f"Dump written to: {dumps[OPTIMIZED]}")
 
         code = 0
         if not args.deterministic_only:
-            print(f"\n[INFO] Validating: {args.warmup} warm-up + {args.repeats} interleaved rounds per configuration")
+            log.info(f"\nValidating: {args.warmup} warm-up + {args.repeats} interleaved rounds per configuration")
             samples, rows = measure_interleaved(backend, dumps, args.repeats, warmup=args.warmup)
             comparison = compare(samples[DEFAULT], samples[OPTIMIZED], confidence=args.confidence)
             write_validation(workdir, rows, comparison)
-            print()
-            print(format_report(comparison))
-            print(f"[INFO] Raw samples: {os.path.join(workdir, 'validation_samples.csv')}")
-            print(f"[INFO] Summary:     {os.path.join(workdir, 'validation_summary.yaml')}\n")
+            log.info("\n" + format_report(comparison))
+            log.info(f"Raw samples: {os.path.join(workdir, 'validation_samples.csv')}")
+            log.info(f"Summary:     {os.path.join(workdir, 'validation_summary.yaml')}\n")
             code = 1 if comparison.verdict == SLOWDOWN else 0
     except Exception as e:
-        print(f"[ERROR] Failed to test optimised configuration: {e}")
+        log.error(f"Failed to test optimised configuration: {e}")
         return 1
     if args.deterministic_workdir:
         det_dir = os.path.realpath(os.path.expanduser(args.deterministic_workdir))
-        print(f"\n========== DETERMINISTIC CHECK ({det_dir}) ==========\n")
+        log.info(f"\n========== DETERMINISTIC CHECK ({det_dir}) ==========\n")
         try:
             result = run_deterministic_check(det_dir, workdir, run_config, param_file, reshaped_config, child_env,
                                              gpu, backend_factory)
         except Exception as e:
-            print(f"[ERROR] Deterministic check failed: {e}")
+            log.error(f"Deterministic check failed: {e}")
             return 1
         if result.verdict != deterministic.IDENTICAL:
             code = 1

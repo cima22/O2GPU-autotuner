@@ -1,32 +1,22 @@
+"""One tuning iteration over all steps: sample every step, compile once, benchmark once, report each step's time."""
+import logging
 import math
-import os
-from datetime import datetime
 
-from O2GPU_autotuner import config
+log = logging.getLogger(__name__)
 
 
 class Orchestrator:
-    def __init__(self, workdir, steps, backend, header_file):
-        self.workdir = workdir
+    def __init__(self, tuners, backend, header_file):
+        """tuners: {step: StepTuner}."""
         self.backend = backend
-        self.steps = list(steps.values())
+        self.steps = list(tuners.values())
         self.timings = {s.name: None for s in self.steps}
         self.header_file = header_file
-        os.makedirs(self.workdir, exist_ok=True)
-        self.log_dir = config.log_dir(self.workdir)
-        self.log_file = os.path.join(self.log_dir, "tune.log")
-        self._log(f"===== NEW RUN {datetime.now()} =====")
-
-    def _log(self, msg):
-        line = f"[ORCHESTRATOR] {msg}"
-        print(line)
-        with open(self.log_file, "a") as f:
-            f.write(line + "\n")
 
     def _collect_params(self, tuners):
         global_config = {}
-        for sTuner in tuners:
-            global_config.update(sTuner.get_flat_params())
+        for tuner in tuners:
+            global_config.update(tuner.get_flat_params())
         return global_config
 
     @staticmethod
@@ -41,93 +31,89 @@ class Orchestrator:
         return [s for s in self.steps if not s.bad_iteration]
 
     def _mark_all_bad(self):
-        for sTuner in self.steps:
-            sTuner.bad_iteration = True
+        for tuner in self.steps:
+            tuner.bad_iteration = True
 
     def ask(self):
-        for sTuner in self.steps:
-            sTuner.ask()
+        for tuner in self.steps:
+            tuner.ask()
 
     def sample_params(self):
-        for sTuner in self.steps:
-            sTuner.sample_params()
-            if sTuner.pruned:
-                self._log(f"Step {sTuner.name} pruned: no valid configuration left in its search space")
+        for tuner in self.steps:
+            tuner.sample_params()
+            if tuner.pruned:
+                log.info(f"Step {tuner.name} pruned: no valid configuration left in its search space")
 
-    def _compile(self, tuners, rtc_log):
+    def _compile(self, tuners):
         global_config = self._collect_params(tuners)
-        self.backend.update_param_file(global_config, self.header_file, log_file=self.log_file)
-        self.backend.rtc(log_file=rtc_log)
+        self.backend.update_param_file(global_config, self.header_file)
+        self.backend.rtc()
 
     def rt_compile(self):
         """Compile the sampled configuration. On failure, mark the offending steps as bad
         and retry with the remaining ones. Returns True if the parameter file now holds a
         configuration that compiles, False if no step is left to benchmark."""
-        rtc_log = os.path.join(self.log_dir, "rtc.log")
         active = self._active_tuners()
         if not active:
-            self._log("No active steps, skipping RTC.")
+            log.info("No active steps, skipping RTC.")
             return False
-        self._log(f"RTC compile with {len(active)} active steps")
+        log.info(f"RTC compile with {len(active)} active steps")
         try:
-            self._compile(active, rtc_log)
+            self._compile(active)
             return True
         except (RuntimeError, TimeoutError) as e:
-            self._log(f"RTC compile failed: {e}")
+            log.info(f"RTC compile failed: {e}")
 
-        bad_kernels = self.backend.detectFailingKernels(rtc_log)
+        bad_kernels = self.backend.detect_failing_kernels()
         if not bad_kernels:
-            self._log("[WARN] Could not detect failing kernels, marking all as bad. Last lines of rtc.log:")
-            for line in self._tail(rtc_log):
-                self._log(f"    {line}")
+            tail = "".join("\n    " + line for line in self._tail(self.backend.rtc_log))
+            log.warning(f"Could not detect failing kernels, marking all as bad. Last lines of rtc.log:{tail}")
             self._mark_all_bad()
             return False
 
         for kernel_name in bad_kernels:
-            self._log(f"Detected failing kernel: {kernel_name}")
-            for sTuner in active:
-                entry = sTuner.entry_of_kernel(f"krnl_GPUTPC{kernel_name}")
+            log.info(f"Detected failing kernel: {kernel_name}")
+            for tuner in active:
+                entry = tuner.entry_of_kernel(f"krnl_GPUTPC{kernel_name}")
                 if entry is None:
                     continue
-                if entry in sTuner.params:   # a kernel entry (not PAR_*): cap its block size
-                    sTuner.update_cache_block_size_limit(entry)
-                sTuner.bad_iteration = True
-                self._log(f"Marking tuner as BAD: {sTuner.name} ({entry})")
+                if entry in tuner.params:   # a kernel entry (not PAR_*): cap its block size
+                    tuner.update_cache_block_size_limit(entry)
+                tuner.bad_iteration = True
+                log.info(f"Marking tuner as BAD: {tuner.name} ({entry})")
 
         active = self._active_tuners()
         if not active:
-            self._log("[WARN] All tuners marked bad after RTC failure.")
+            log.warning("All tuners marked bad after RTC failure.")
             return False
 
         try:
-            self._compile(active, rtc_log)
+            self._compile(active)
         except (RuntimeError, TimeoutError) as e:
-            self._log(f"RTC retry failed: {e}")
+            log.info(f"RTC retry failed: {e}")
             self._mark_all_bad()
             return False
 
-        self._log("RTC retry successful")
+        log.info("RTC retry successful")
         return True
 
     def run_with_full_bounds(self):
         self.timings = {s.name: None for s in self.steps}
         active = self._active_tuners()
-        self._log(f"Benchmark run with {len(active)} active steps")
+        log.info(f"Benchmark run with {len(active)} active steps")
         try:
             self.backend.profile_benchmark()
         except (RuntimeError, TimeoutError) as e:
-            self._log(f"Benchmark failed: {e}")
+            log.info(f"Benchmark failed: {e}")
             self._mark_all_bad()
             return False
 
-        for sTuner in self.steps:
-            if sTuner.bad_iteration:
-                self.timings[sTuner.name] = float("inf")
+        for tuner in self.steps:
+            if tuner.bad_iteration:
+                self.timings[tuner.name] = float("inf")
                 continue
-            self.timings[sTuner.name] = sTuner.measure()
-        self._log("Timing summary:")
-        for k, v in self.timings.items():
-            self._log(f"  {k}: {v}")
+            self.timings[tuner.name] = tuner.measure()
+        log.info("Timing summary:" + "".join(f"\n  {k}: {v}" for k, v in self.timings.items()))
         return True
 
     def run_baseline(self, defaults):
@@ -138,24 +124,24 @@ class Orchestrator:
         tuners = [s for s in self.steps if s.name in defaults and not s.has_baseline()]
         if not tuners:
             return 0
-        self._log(f"Baseline: benchmarking the default configuration of {len(tuners)} steps")
-        for sTuner in tuners:
-            sTuner.set_baseline(defaults[sTuner.name])
+        log.info(f"Baseline: benchmarking the default configuration of {len(tuners)} steps")
+        for tuner in tuners:
+            tuner.set_baseline(defaults[tuner.name])
         try:
-            self._compile(tuners, os.path.join(self.log_dir, "rtc.log"))
+            self._compile(tuners)
             self.backend.profile_benchmark()
         except (RuntimeError, TimeoutError) as e:
-            self._log(f"[WARN] The default configuration failed ({e}): tuning without a baseline")
+            log.warning(f"The default configuration failed ({e}): tuning without a baseline")
             return 0
         recorded = 0
-        for sTuner in tuners:
-            mean = sTuner.measure()
+        for tuner in tuners:
+            mean = tuner.measure()
             if mean is None or not math.isfinite(mean):
-                self._log(f"[WARN] No time measured for {sTuner.name} with its defaults: no baseline for it")
+                log.warning(f"No time measured for {tuner.name} with its defaults: no baseline for it")
                 continue
-            sTuner.record_baseline(mean)
+            tuner.record_baseline(mean)
             recorded += 1
-            self._log(f"  {sTuner.name}: {mean} (default)")
+            log.info(f"  {tuner.name}: {mean} (default)")
         return recorded
 
     def run_iteration(self):
@@ -168,17 +154,17 @@ class Orchestrator:
         if self.rt_compile():
             self.run_with_full_bounds()
         else:
-            self._log("Skipping benchmark: no compilable configuration this iteration.")
+            log.info("Skipping benchmark: no compilable configuration this iteration.")
         self.tell()
         self.reset_bad_iterations()
 
     def tell(self):
-        for sTuner in self.steps:
-            value = self.timings.get(sTuner.name)
-            if sTuner.bad_iteration or value is None or math.isnan(value):
+        for tuner in self.steps:
+            value = self.timings.get(tuner.name)
+            if tuner.bad_iteration or value is None or math.isnan(value):
                 value = float("inf")
-            sTuner.tell(value)
+            tuner.tell(value)
 
     def reset_bad_iterations(self):
-        for sTuner in self.steps:
-            sTuner.bad_iteration = False
+        for tuner in self.steps:
+            tuner.bad_iteration = False

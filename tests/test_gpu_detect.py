@@ -114,7 +114,7 @@ def test_base_header_from_ca(vendor, prepared_env, tmp_path):
     if not os.path.exists(os.path.join(workdir, "ca")):
         pytest.skip(f"no ca in {workdir}")
     backend = object.__new__(BenchmarkBackend)   # skip the device queries done above
-    backend.env, backend.vRAM, backend.gpu_lang = prepared_env, GPU_MEMORY, "HIP" if vendor == "amd" else "CUDA"
+    backend.env, backend.mem_size, backend.gpu_lang = prepared_env, GPU_MEMORY, "HIP" if vendor == "amd" else "CUDA"
     backend.ca_dir, backend.gpu = workdir, config.gpu()
     t0 = time.time()
     path = base_header.generate_base_header(backend, str(tmp_path), environment.find_o2_dir(workdir))

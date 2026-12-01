@@ -88,7 +88,7 @@ def test_baseline_best_writes_the_exact_defaults(tmp_path, capsys):
     """When no trial beats the default configuration (trial 0), analyze writes the defaults, also those outside the
     search space (960, 8 asks for more blocks than fit; PAR 3 is not one of the values)."""
     be = FakeBackend("amd", 64)
-    be.GPUlimits = {"max_threads_per_sm": 2560, "max_threads_per_block": 1024, "max_blocks_per_sm": 24}
+    be.limits = {"max_threads_per_sm": 2560, "max_threads_per_block": 1024, "max_blocks_per_sm": 24}
     defaults = {"tracklet": {"TrackletConstructor": {"block_size": 960, "blocks_per_sm": 8}, "TrackletSelector": {"block_size": 192, "blocks_per_sm": 0},
                              "PAR_NEIGHBOURS_FINDER_UNROLL_GLOBAL": 3},
                 "merger": {"GMMergerCollect": {"block_size": 1024, "blocks_per_sm": 1}}}
@@ -285,10 +285,10 @@ class DetBackend(FakeBackend):
         super().__init__()
         self.tracks, self.ca_dir, self.env, self.commands = tracks, None, None, []
 
-    def run_ca(self, dump, *options, log, timeout, global_log=None):
+    def run_ca(self, dump, *options, log_path, timeout, global_log=None):
         self.commands.append([dump, *options])
         dump = os.path.basename(dump)
-        Path(log).write_text("GPU Deterministic Reconstruction is enabled\nProcessing Event 0\n"
+        Path(log_path).write_text("GPU Deterministic Reconstruction is enabled\nProcessing Event 0\n"
                           f"Output Tracks (GPU): {self.tracks[dump]} - Clusters: 1 / 2\nDebug hash: h\n")
 
 

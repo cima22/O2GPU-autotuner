@@ -70,9 +70,9 @@ class FakeDetBackend:
         self.outputs, self.ca_dir, self.env, self.commands = list(outputs), ca_dir, None, []
         self.num_events, self.dataset = 2, "reference"
 
-    def run_ca(self, dump, *options, log, timeout, global_log=None):
+    def run_ca(self, dump, *options, log_path, timeout, global_log=None):
         self.commands.append(["ca", "--RTCTECHloadLaunchBoundsFromFile", dump, *options])
-        with open(log, "w") as f:
+        with open(log_path, "w") as f:
             f.write(self.outputs.pop(0))
 
 

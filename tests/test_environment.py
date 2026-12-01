@@ -376,7 +376,7 @@ def test_resolve_unusable_derivation_warns_and_inherits(tmp_path, capsys):
     o2, src, workdir = make_alice_tree(tmp_path, with_sw=False)
     write_cache(workdir / "build" / "CMakeCache.txt", src)
     assert environment.resolve_setup(None, str(workdir))[0] is None
-    assert "[WARNING] Could not derive" in capsys.readouterr().out
+    assert "[WARN] Could not derive" in capsys.readouterr().out
 
 
 def test_resolve_nothing_found_inherits(tmp_path):
@@ -412,13 +412,13 @@ def test_resolve_and_load_disabled():
     assert environment.resolve_and_load("none", None) == (None, None)
 
 
-def test_line_buffered_output_when_redirected(tmp_path):
+def test_output_is_flushed_when_redirected(tmp_path):
     # Regression: `nohup o2gpu-tune ... > log &` showed nothing for minutes, the output sitting in Python's buffer.
     import subprocess
     import sys
     log = tmp_path / "log"
-    code = ("import time; from O2GPU_autotuner import environment; environment.line_buffered_output(); "
-            "print('started'); time.sleep(5)")
+    code = ("import logging, time; from O2GPU_autotuner import config; config.setup_logging(); "
+            "logging.getLogger('O2GPU_autotuner.tune').info('started'); time.sleep(5)")
     with open(log, "w") as f:
         p = subprocess.Popen([sys.executable, "-c", code], stdout=f, stderr=subprocess.STDOUT, env={**os.environ, "PYTHONUNBUFFERED": ""})
     try:

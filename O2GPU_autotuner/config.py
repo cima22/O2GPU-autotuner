@@ -3,7 +3,9 @@ else default. Nothing is read at import time, so the values follow the environme
 
 The settings of a tuning run are saved in <output>/run_config.yaml (RunConfig), which o2gpu-analyze reads back.
 """
+import logging
 import os
+import sys
 from dataclasses import asdict, dataclass, fields
 from typing import Optional
 
@@ -36,6 +38,48 @@ def log_dir(output_dir):
     path = os.path.join(output_dir, LOG_DIR)
     os.makedirs(path, exist_ok=True)
     return path
+
+
+class _ConsoleFormat(logging.Formatter):
+    """Info as is (progress and reports read like plain output), warnings and errors with [WARN] / [ERROR]."""
+    PREFIX = {logging.WARNING: "[WARN] ", logging.ERROR: "[ERROR] ", logging.CRITICAL: "[ERROR] "}
+
+    def format(self, record):
+        return self.PREFIX.get(record.levelno, "") + super().format(record)
+
+
+class _StdoutHandler(logging.StreamHandler):
+    """Writes to the current sys.stdout, also after it was replaced (e.g. by pytest's output capture)."""
+
+    def __init__(self):
+        super().__init__()
+
+    @property
+    def stream(self):
+        return sys.stdout
+
+    @stream.setter
+    def stream(self, value):
+        pass
+
+
+def setup_logging(log_file=None):
+    """Send the messages of the tuner (loggers O2GPU_autotuner.*) to stdout and, if given, also to `log_file`, with
+    timestamps. Called once by each command; calling it again replaces the handlers. Each message is flushed at once,
+    also when stdout is redirected (`nohup o2gpu-tune ... > log &`)."""
+    logger = logging.getLogger("O2GPU_autotuner")
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    for handler in list(logger.handlers):
+        logger.removeHandler(handler)
+        handler.close()
+    console = _StdoutHandler()
+    console.setFormatter(_ConsoleFormat())
+    logger.addHandler(console)
+    if log_file:
+        file = logging.FileHandler(log_file)
+        file.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s", "%Y-%m-%d %H:%M:%S"))
+        logger.addHandler(file)
 
 
 def workdir(cli_value=None):

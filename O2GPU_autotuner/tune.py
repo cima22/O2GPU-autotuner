@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
+import logging
 import os
 import re
 import subprocess
@@ -10,6 +11,8 @@ from O2GPU_autotuner import base_header, config, environment, spaces, step_finde
 from O2GPU_autotuner.backend import add_run_options, prepare_run
 from O2GPU_autotuner.orchestrator import Orchestrator
 from O2GPU_autotuner.step_tuner import StepTuner
+
+log = logging.getLogger(__name__)
 
 AUTO = "auto"            # --tune-spaces value (the default): find the steps from a profiling run of the defaults
 AUTO_SPACES = "tune_spaces"   # <output>/tune_spaces: the steps found for this output
@@ -22,7 +25,7 @@ def step_defaults(header_text, step_spaces, steps):
     for step in steps:
         config, problems = base_header.default_config(header_text, step_spaces[step])
         if problems:
-            print(f"[WARN] No baseline for step {step}: {'; '.join(problems)}")
+            log.warning(f"No baseline for step {step}: {'; '.join(problems)}")
         else:
             defaults[step] = config
     return defaults
@@ -46,13 +49,13 @@ def auto_tune_spaces(backend, parameter_file, header_text, output_dir, threshold
     found now from a profiling run of the defaults (as o2gpu-steps). Returns (directory, seconds of that run or None)."""
     spaces_dir = os.path.join(output_dir, AUTO_SPACES)
     if os.path.isfile(os.path.join(spaces_dir, step_finder.REPORT_FILE)):
-        print(f"[INFO] Steps: those found earlier for this output, in {spaces_dir} (delete it to find them again)")
+        log.info(f"Steps: those found earlier for this output, in {spaces_dir} (delete it to find them again)")
         return spaces_dir, None
     studies = sorted(f for f in os.listdir(output_dir) if f.endswith(".db"))
     if studies:
         raise ValueError(f"{output_dir} holds studies ({', '.join(studies)}) tuned with other tune spaces: continue it "
                          f"with the same --tune-spaces (e.g. '{BUNDLED}'), or use a new --output for automatic steps.")
-    print(f"[INFO] Steps: found from a profiling run of the defaults (--tune-spaces <dir> or '{BUNDLED}' to give them)")
+    log.info(f"Steps: found from a profiling run of the defaults (--tune-spaces <dir> or '{BUNDLED}' to give them)")
     start = time.time()
     views, trace = step_finder.profile_views(backend, parameter_file)
     seconds = time.time() - start
@@ -81,15 +84,15 @@ def estimate_iterations(backend, time_budget_sec, parameter_file, iter_time=None
     """Number of iterations fitting in the time budget. `iter_time`: seconds of an iteration already measured (the
     profiling run of the step finder); otherwise an empty iteration is run to measure it."""
     if iter_time is None:
-        print("[INFO] Running empty iteration to estimate timing...")
+        log.info("Running empty iteration to estimate timing...")
         t0 = time.time()
-        backend.update_param_file({}, parameter_file, log_file=backend.benchmark_backend_log)
+        backend.update_param_file({}, parameter_file)
         backend.rtc()
         backend.profile_benchmark()
         iter_time = time.time() - t0
-    print(f"[INFO] Estimated iteration time: {iter_time:.2f}s")
+    log.info(f"Estimated iteration time: {iter_time:.2f}s")
     n_trials = max(1, int(time_budget_sec / iter_time))
-    print(f"[INFO] Total trials: {n_trials}")
+    log.info(f"Total trials: {n_trials}")
     return n_trials
 
 def resolve_trials(trials, startup, estimate):
@@ -100,7 +103,7 @@ def resolve_trials(trials, startup, estimate):
         return n_trials, max(1, int(0.15 * n_trials))
     if startup >= n_trials:
         adjusted = max(1, n_trials // 5)
-        print(f"[WARNING] Startup iterations ({startup}) >= total trials ({n_trials}), adjusting startup to {adjusted}")
+        log.warning(f"Startup iterations ({startup}) >= total trials ({n_trials}), adjusting startup to {adjusted}")
         return n_trials, adjusted
     return n_trials, startup
 
@@ -123,9 +126,9 @@ def parse_args(argv=None):
 
 
 def main(argv=None):
-    environment.line_buffered_output()
     args = parse_args(argv)
     output_dir = config.output_dir(args.output)
+    config.setup_logging(os.path.join(config.log_dir(output_dir), "tune.log"))
     profile_seconds = None
     try:
         tune_space_mode, tune_space_dir = tune_space_choice(args.tune_spaces)
@@ -146,10 +149,10 @@ def main(argv=None):
         if missing:
             raise ValueError(base_header.format_missing(missing, parameter_file))
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as e:
-        print(f"[ERROR] {e}")
+        log.error(e)
         return 1
     gpu = backend.gpu
-    print(f"[INFO] GPU vendor: {backend.backend}{'' if gpu is None else f' (device {gpu})'}, parameter file: {parameter_file}")
+    log.info(f"GPU vendor: {backend.vendor}{'' if gpu is None else f' (device {gpu})'}, parameter file: {parameter_file}")
 
     config.RunConfig(
         output=output_dir,
@@ -159,38 +162,38 @@ def main(argv=None):
         startup=args.startup,
         time_budget=args.time_budget,
         parameter_file=parameter_file,
-        backend=backend.backend,                        # the detected one, so analyze does not detect again
+        backend=backend.vendor,                          # the detected one, so analyze does not detect again
         env_setup=env_setup or environment.DISABLED,   # what was actually used, so analyze does the same
         workdir=backend.ca_dir,
         gpu=gpu,
         tune_spaces=tune_space_dir,
     ).save(output_dir)
 
-    print(f"Steps ({tune_space_dir}):")
+    log.info(f"Steps ({tune_space_dir}):")
     for s in steps:
-        print(f"  - {s}")
+        log.info(f"  - {s}")
 
     time_budget_sec = parse_time_budget(args.time_budget)
     # The baseline (trial 0) takes one benchmark run of the time budget.
     n_trials, startup = resolve_trials(args.trials, args.startup, lambda: max(1, estimate_iterations(backend, time_budget_sec, parameter_file, profile_seconds) - 1))
-    print(f"[INFO] Running the default configuration (trial 0), then {n_trials} trials with {startup} startup trials.")
+    log.info(f"Running the default configuration (trial 0), then {n_trials} trials with {startup} startup trials.")
 
     step_tuners = {}
     for s in steps:
         kernels = base_header.step_kernels(header_text, step_spaces[s])
-        print(f"[INFO] Step {s} times {len(kernels)} kernels: {', '.join(k[len('krnl_'):] for k in kernels)}")
+        log.info(f"Step {s} times {len(kernels)} kernels: {', '.join(k[len('krnl_'):] for k in kernels)}")
         try:
             step_tuners[s] = StepTuner(s, step_spaces[s], backend, output_dir, startup, kernels=kernels)
         except ValueError as e:
-            print(f"[ERROR] {e}")
+            log.error(e)
             return 1
-    orchestrator = Orchestrator(output_dir, step_tuners, backend, parameter_file)
+    orchestrator = Orchestrator(step_tuners, backend, parameter_file)
 
-    print("\n========== baseline: default configuration ==========")
+    log.info("\n========== baseline: default configuration ==========")
     orchestrator.run_baseline(step_defaults(header_text, step_spaces, steps))
 
     for iteration in range(n_trials):
-        print(f"\n========== iteration {iteration} / {n_trials} ==========")
+        log.info(f"\n========== iteration {iteration} / {n_trials} ==========")
         orchestrator.run_iteration()
     return 0
 

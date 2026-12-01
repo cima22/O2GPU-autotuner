@@ -1,5 +1,6 @@
 """Running the ca of a standalone build: parameter dumps, RTC compiles, profiled runs and their kernel traces."""
 import glob
+import logging
 import os
 import re
 import shutil
@@ -12,6 +13,8 @@ import numpy as np
 
 from O2GPU_autotuner import base_header, config, environment, o2_checks, traces
 from O2GPU_autotuner import gpu as gpu_info  # `gpu` is the device index below
+
+log = logging.getLogger(__name__)
 
 # GPU memory ca allocates (--memSize). It must fit in the GPU's memory.
 GPU_MEMORY = 13_000_000_000
@@ -103,7 +106,8 @@ class BenchmarkBackend:
         self.scratch = os.path.join(self.output_folder, "work")
         os.makedirs(self.scratch, exist_ok=True)
         self.log_dir = config.log_dir(self.output_folder)
-        self.benchmark_backend_log = os.path.join(self.log_dir, 'benchmark_backend.log')
+        self.ca_log = os.path.join(self.log_dir, "ca.log")       # output of every ca and root run
+        self.rtc_log = os.path.join(self.log_dir, "rtc.log")     # output of the last RTC
         self.param_dump = os.path.join(self.scratch, "parameters.out")
         self.rtc_cache_dir = os.path.join(self.scratch, "rtccache")
         shutil.rmtree(self.rtc_cache_dir, ignore_errors=True)   # start from a clean cache, as before
@@ -111,32 +115,31 @@ class BenchmarkBackend:
         self.num_runs = num_runs
         self.num_events = num_events
         self.dataset = dataset
-        self.vRAM = GPU_MEMORY
-        self.backend = backend if backend != "auto" else gpu_info.detect_vendor()
-        if self.backend not in VENDORS:
-            raise RuntimeError(f"Unknown GPU backend {self.backend!r}: could not detect the GPU vendor (see the warnings above). "
+        self.mem_size = GPU_MEMORY
+        self.vendor = backend if backend != "auto" else gpu_info.detect_vendor()   # "amd" or "nvidia"
+        if self.vendor not in VENDORS:
+            raise RuntimeError(f"Unknown GPU backend {self.vendor!r}: could not detect the GPU vendor (see the warnings above). "
                                "Pass --backend amd or --backend nvidia to set it explicitly.")
-        self.warpSize, self.GPUlimits = gpu_info.device_limits(self.backend, self.env, self.gpu or 0)
-        self.vendor = VENDORS[self.backend]
-        self.gpu_lang = self.vendor.lang
-        self.trace_file = os.path.join(self.output_folder, self.vendor.trace_file)
-        self.profiler, self.profiler_options = profiler_command(self.backend, self.output_folder)
+        self.warp_size, self.limits = gpu_info.device_limits(self.vendor, self.env, self.gpu or 0)
+        self.gpu_lang = VENDORS[self.vendor].lang
+        self.trace_file = os.path.join(self.output_folder, VENDORS[self.vendor].trace_file)
+        self.profiler, self.profiler_options = profiler_command(self.vendor, self.output_folder)
         if not which(self.profiler, self.env):
-            print(f"[WARN] {self.profiler} not found in the environment of ca: profiled runs will fail.")
+            log.warning(f"{self.profiler} not found in the environment of ca: profiled runs will fail.")
 
-    def detectFailingKernels(self, log_file):
-        """{kernel} that failed to compile, from the RTC output in `log_file`."""
-        if not os.path.exists(log_file):
+    def detect_failing_kernels(self):
+        """{kernel} that failed to compile in the last RTC (rtc_log)."""
+        if not os.path.exists(self.rtc_log):
             return set()
-        with open(log_file, errors="replace") as f:
-            return self.vendor.failing_kernels(f.read())
+        with open(self.rtc_log, errors="replace") as f:
+            return VENDORS[self.vendor].failing_kernels(f.read())
 
     # ------------------------------------------------------------------ ca
 
     def _ca(self, *args):
         """Command running the ca of ca_dir on the selected GPU, with `args`. Run it with cwd=self.ca_dir:
         ca reads events/<dataset> relative to its current directory."""
-        command = [os.path.join(self.ca_dir, "ca"), "--sync", "-g", "--gpuType", self.gpu_lang, "--memSize", str(self.vRAM)]
+        command = [os.path.join(self.ca_dir, "ca"), "--sync", "-g", "--gpuType", self.gpu_lang, "--memSize", str(self.mem_size)]
         if self.gpu is not None:
             command += ["--gpuDevice", str(self.gpu)]
         return command + list(args)
@@ -151,26 +154,21 @@ class BenchmarkBackend:
             return options + ["-n", str(self.num_events)]
         return options + ["--runs", str(self.num_runs)]
 
-    def _dataset_command(self, dump, *options, rtc_cache=True):
+    def _dataset_command(self, dump, *options):
         """ca on the dataset with the launch bounds of the parameter dump `dump`, RTC-compiled."""
-        return self._ca(*self._events_options(), "--RTCenable", "1",
-                        *(self._rtc_cache_options() if rtc_cache else []),
+        return self._ca(*self._events_options(), "--RTCenable", "1", *self._rtc_cache_options(),
                         "--RTCTECHloadLaunchBoundsFromFile", dump, *options)
 
-    def rtc(self, dump=None, rtc_cache=True, log_file=None):
-        """Run-time compile the kernels with the launch bounds in `dump` (default: this run's parameter dump).
-        Raises RuntimeError / TimeoutError if compilation fails.
-        `log_file` (default rtc.log) holds only this attempt's output, so the failing kernels can be read from it;
-        every attempt is also appended to rtc_history.log; both are in the log folder."""
-        rtc_log = log_file or os.path.join(self.log_dir, "rtc.log")
+    def rtc(self):
+        """Run-time compile the kernels with the launch bounds of this run's parameter dump. Raises RuntimeError /
+        TimeoutError if compilation fails. rtc_log holds only this attempt's output, so the failing kernels can be
+        read from it (detect_failing_kernels); every attempt is also appended to rtc_history.log."""
         history = os.path.join(self.log_dir, "rtc_history.log")
         command = self._ca("--noEvents", "--RTCenable", "1", "--RTCTECHrunTest", "2",
-                           "--RTCTECHloadLaunchBoundsFromFile", dump or self.param_dump)
-        if rtc_cache:
-            command += self._rtc_cache_options()
+                           "--RTCTECHloadLaunchBoundsFromFile", self.param_dump, *self._rtc_cache_options())
         with open(history, "a") as f:
             f.write(f"\n===== RTC {datetime.now().isoformat(sep=' ', timespec='seconds')}: {' '.join(command)}\n")
-        run_and_log(command, history, run_log_path=rtc_log, timeout=120, env=self.env, cwd=self.ca_dir)
+        run_and_log(command, history, run_log_path=self.rtc_log, timeout=120, env=self.env, cwd=self.ca_dir)
 
     def print_launch_bounds(self, timeout=300):
         """ca's output listing the launch bounds and GPUCA_PAR_* values this build uses on this GPU
@@ -180,17 +178,17 @@ class BenchmarkBackend:
         result = subprocess.run(command, capture_output=True, text=True, env=self.env, timeout=timeout, cwd=self.ca_dir)
         return result.stdout + result.stderr
 
-    def run_ca(self, dump, *options, log, timeout, global_log=None):
-        """Run ca on the dataset with the launch bounds of `dump` and the extra `options`. Its output goes to `log`
-        and is appended to `global_log` (default: benchmark_backend.log). Raises RuntimeError / TimeoutError."""
-        run_and_log(self._dataset_command(dump, *options), global_log or self.benchmark_backend_log, run_log_path=log,
+    def run_ca(self, dump, *options, log_path, timeout, global_log=None):
+        """Run ca on the dataset with the launch bounds of `dump` and the extra `options`. Its output goes to `log_path`
+        and is appended to `global_log` (default: ca.log). Raises RuntimeError / TimeoutError."""
+        run_and_log(self._dataset_command(dump, *options), global_log or self.ca_log, run_log_path=log_path,
                     timeout=timeout, env=self.env, cwd=self.ca_dir)
 
     def profile_benchmark(self):
         """Run ca on the dataset under the profiler with this run's parameter dump: the kernel trace is in trace_file."""
         command = [self.profiler, *self.profiler_options, *self._dataset_command(self.param_dump)]
         timeout = 60 * self.num_events if self.num_events and self.num_events > 1 else 60 * self.num_runs  # stall check
-        run_and_log(command, self.benchmark_backend_log, timeout=timeout, env=self.env, cwd=self.ca_dir)
+        run_and_log(command, self.ca_log, timeout=timeout, env=self.env, cwd=self.ca_dir)
         self._postprocess_profiler_output()
 
     def _postprocess_profiler_output(self):
@@ -208,7 +206,7 @@ class BenchmarkBackend:
             if os.path.isfile(report_file):
                 command = ["nsys", "export", "--type", "jsonlines", "--output", self.trace_file, "--include-json", "1",
                            "-f", "1", report_file]
-                with open(self.benchmark_backend_log, "a") as f:
+                with open(self.ca_log, "a") as f:
                     subprocess.run(command, cwd=self.output_folder, stdout=f, stderr=f, env=self.env)
 
     def trace_views(self):
@@ -226,29 +224,17 @@ class BenchmarkBackend:
             command += ["--RTCTECHloadLaunchBoundsFromFile", dump]
         # stall timeout check: RTC compilation (no cache here) + per event/run budget
         timeout = 120 + 60 * (self.num_events if self.num_events and self.num_events > 0 else self.num_runs)
-        try:
-            result = subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=True, env=self.env,
-                                    cwd=self.ca_dir)
-            output = result.stdout
-        except subprocess.TimeoutExpired:
-            with open(self.benchmark_backend_log, 'a') as f:
-                f.write("ERROR: Benchmark stalled and timed out.\n")
-            raise TimeoutError("Benchmark timed out")
-        except subprocess.CalledProcessError as e:
-            with open(self.benchmark_backend_log, 'a') as f:
-                f.write(f"ERROR: Benchmark crashed. Return code: {e.returncode}\n")
-            raise RuntimeError(f"Benchmark crashed with return code {e.returncode}")
-
-        with open(self.benchmark_backend_log, 'a') as f:
-            f.write(output)
-        return parse_wall_times_ms(output)
+        last_run = os.path.join(self.log_dir, "last_run.log")
+        run_and_log(command, self.ca_log, run_log_path=last_run, timeout=timeout, env=self.env, cwd=self.ca_dir)
+        with open(last_run, errors="replace") as f:
+            return parse_wall_times_ms(f.read())
 
     # ------------------------------------------------------------------ parameter dumps
 
-    def update_param_file(self, kernels_config, filename, modified_header_path=None, dump_path=None, log_file=None):
+    def update_param_file(self, kernels_config, filename, modified_header_path=None, dump_path=None):
         """Write `filename` with `kernels_config` applied (base_header.rewrite_header) to this run's scratch folder, and
         dump it with ROOT to the binary parameter file ca loads: `dump_path`, default this run's parameter dump.
-        `modified_header_path`: also keep a copy of the rewritten header there."""
+        `modified_header_path`: also keep a copy of the rewritten header there. ROOT's output goes to ca.log."""
         header = os.path.join(self.scratch, os.path.basename(filename))
         with open(filename, "r") as f:
             text = f.read()
@@ -259,12 +245,9 @@ class BenchmarkBackend:
         output = os.path.abspath(dump_path) if dump_path else self.param_dump
         command = ["root", "-l", "-b"]
         macro_input = self.dump_macro_input(header, output)
-        if log_file:
-            with open(log_file, "a") as f:
-                subprocess.run(command, input=macro_input, text=True, check=True, env=self.env, cwd=self.ca_dir,
-                               stdout=f, stderr=subprocess.STDOUT)
-        else:
-            subprocess.run(command, input=macro_input, text=True, check=True, env=self.env, cwd=self.ca_dir)
+        with open(self.ca_log, "a") as f:
+            subprocess.run(command, input=macro_input, text=True, check=True, env=self.env, cwd=self.ca_dir,
+                           stdout=f, stderr=subprocess.STDOUT)
 
     def dump_macro_input(self, header, output):
         """Lines given to `root -l -b` to dump `header` into the binary parameter file `output`, as in the usage notes
@@ -315,7 +298,7 @@ def prepare_run(args, output_dir):
     backend = BenchmarkBackend(output_dir, backend=args.backend, env=env, ca_dir=workdir, gpu=gpu, dataset=dataset,
                                num_events=args.nEvents)
     o2_dir = environment.find_o2_dir(workdir)
-    o2_checks.warn_about_bugs(workdir, o2_dir, backend.backend)
+    o2_checks.warn_about_bugs(workdir, o2_dir, backend.vendor)
     if explicit_parameter_file:
         if not os.path.isfile(explicit_parameter_file):
             raise ValueError(f"Parameter file not found: {explicit_parameter_file}")

@@ -10,9 +10,12 @@ PYTHONHOME/PYTHONPATH are kept in the captured copy: ALICE's python3 comes first
 cannot start without them, which breaks Python-script children. Children thus get
 exactly the environment they would get in a shell where prepare.sh was sourced.
 """
+import logging
 import os
 import shlex
 import subprocess
+
+log = logging.getLogger(__name__)
 
 ENV_VAR = "TUNER_ENV_SETUP"
 DISABLED = "none"   # --env-setup none: do not load anything, inherit the current environment
@@ -66,9 +69,9 @@ def load_env(setup):
     environment, i.e. the previous behaviour) if no setup command is given."""
     if not setup:
         return None
-    print(f"[INFO] Loading environment for ca/root/profilers: {setup}")
+    log.info(f"Loading environment for ca/root/profilers: {setup}")
     env = capture_env(setup)
-    print(f"[INFO] Environment loaded ({len(env)} variables)")
+    log.info(f"Environment loaded ({len(env)} variables)")
     return env
 
 
@@ -134,28 +137,17 @@ def resolve_setup(explicit=None, workdir=None):
         try:
             return setup_from_o2_dir(o2_dir), f"derived from {cache}"
         except RuntimeError as e:
-            print(f"[WARNING] Could not derive the environment setup from {cache}: {e}")
+            log.warning(f"Could not derive the environment setup from {cache}: {e}")
     return None, f"no setup found (--env-setup, or CMakeCache.txt in the build directory {workdir}), using the current environment"
 
 
 def resolve_and_load(explicit=None, workdir=None):
     """resolve_setup + load_env. Returns (env or None, setup or None)."""
     setup, origin = resolve_setup(explicit, workdir)
-    print(f"[INFO] Environment for ca/root/profilers: {origin}")
+    log.info(f"Environment for ca/root/profilers: {origin}")
     if setup is None:
         return None, None
     try:
         return load_env(setup), setup
     except RuntimeError as e:
         raise RuntimeError(f"{e}\n(setup from {origin}; pass --env-setup to override it, or --env-setup none to disable it)") from e
-
-
-def line_buffered_output():
-    """Write stdout/stderr line by line also when redirected to a file (e.g. `nohup o2gpu-tune ... > log &`),
-    where Python would otherwise buffer them in large blocks and the log stays empty for a long time."""
-    import sys
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.reconfigure(line_buffering=True)
-        except (AttributeError, ValueError):   # replaced stream (e.g. pytest capture)
-            pass

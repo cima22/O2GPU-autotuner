@@ -53,18 +53,14 @@ def test_kernel_variant_names_are_kept_whole():
     assert detect_failing_kernels_amd(text) == {"CompressionKernels_step0attached"}
 
 
-def test_backend_reads_log_files(tmp_path):
-    log = tmp_path / "rtc.log"
+def test_backend_reads_the_rtc_log(tmp_path):
+    amd, nvidia = bare_backend(tmp_path, tmp_path), bare_backend(tmp_path, tmp_path, vendor="nvidia")
+    assert amd.detect_failing_kernels() == nvidia.detect_failing_kernels() == set()      # no RTC yet
+    log = tmp_path / "logs" / "rtc.log"
     log.write_text((FIXTURES / "amd" / "rtc_error.log").read_text())
-    assert bare_backend(tmp_path, tmp_path).detectFailingKernels(str(log)) == {"TrackletSelector", "NeighboursFinder"}
+    assert amd.detect_failing_kernels() == {"TrackletSelector", "NeighboursFinder"}
     log.write_text((FIXTURES / "nvidia" / "rtc_ptxas_error.log").read_text())
-    assert bare_backend(tmp_path, tmp_path, vendor="nvidia").detectFailingKernels(str(log)) == {"NeighboursFinder", "TrackletSelector"}
-
-
-def test_backend_missing_log_file(tmp_path):
-    missing = str(tmp_path / "nope.log")
-    assert bare_backend(tmp_path, tmp_path).detectFailingKernels(missing) == set()
-    assert bare_backend(tmp_path, tmp_path, vendor="nvidia").detectFailingKernels(missing) == set()
+    assert nvidia.detect_failing_kernels() == {"NeighboursFinder", "TrackletSelector"}
 
 
 # ---------------------------------------------------------------- wall times
@@ -84,14 +80,14 @@ def bare_backend(ca_dir, output, gpu=None, vendor="amd"):
     """A BenchmarkBackend without GPU detection and device queries."""
     backend = object.__new__(BenchmarkBackend)
     backend.output_folder, backend.env, backend.ca_dir, backend.gpu = str(output), None, str(ca_dir), gpu
-    backend.backend, backend.vendor, backend.dataset = vendor, VENDORS[vendor], None
+    backend.vendor, backend.dataset = vendor, None
     backend.trace_file = str(output / VENDORS[vendor].trace_file)
     backend.scratch = str(output / "work")
     backend.param_dump, backend.rtc_cache_dir = str(output / "work" / "parameters.out"), str(output / "work" / "rtccache")
-    backend.gpu_lang, backend.vRAM, backend.num_events, backend.num_runs = "HIP", 1, None, 3
+    backend.gpu_lang, backend.mem_size, backend.num_events, backend.num_runs = "HIP", 1, None, 3
     backend.log_dir = str(output / "logs")
     (output / "logs").mkdir(exist_ok=True)
-    backend.benchmark_backend_log = str(output / "logs" / "benchmark_backend.log")
+    backend.ca_log, backend.rtc_log = str(output / "logs" / "ca.log"), str(output / "logs" / "rtc.log")
     (output / "work").mkdir(exist_ok=True)
     return backend
 

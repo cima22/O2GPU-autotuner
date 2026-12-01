@@ -10,9 +10,12 @@ The check runs ca of that build three times: the defaults twice (they must agree
 nothing can be concluded) and the tuned parameters once. It compares, per event, the cluster and track counts ca prints
 and the hash of its full output dump (--PROCdebugDumpFinal with --PROCdebugDumpChecksum: one hash of all events).
 """
+import logging
 import os
 import re
 from dataclasses import dataclass, field
+
+log = logging.getLogger(__name__)
 
 DEFAULT_RUN, REPEAT_RUN, OPTIMIZED_RUN = "default", "default_repeat", "optimized"
 RUNS = [(DEFAULT_RUN, "default"), (REPEAT_RUN, "default"), (OPTIMIZED_RUN, "optimized")]   # (run, parameter set)
@@ -97,18 +100,18 @@ def run_checks(backend, dumps, log_dir, timeout=None):
     timeout = timeout or 900 + 180 * n            # RTC compile in deterministic mode + slow events
     lines = {}
     for run, parameters in RUNS:
-        log = os.path.join(log_dir, f"deterministic_{run}.log")
-        print(f"[INFO] Deterministic run '{run}' ({parameters} parameters): output in {log}")
+        log_path = os.path.join(log_dir, f"deterministic_{run}.log")
+        log.info(f"Deterministic run '{run}' ({parameters} parameters): output in {log_path}")
         try:
-            backend.run_ca(dumps[parameters], *OPTIONS, *DUMP_OPTIONS, log=log, timeout=timeout,
+            backend.run_ca(dumps[parameters], *OPTIONS, *DUMP_OPTIONS, log_path=log_path, timeout=timeout,
                            global_log=os.path.join(log_dir, "deterministic.log"))
         except (RuntimeError, TimeoutError) as e:
-            with open(log, errors="replace") as f:
+            with open(log_path, errors="replace") as f:
                 output = f.read()
             check_mode(output, backend.ca_dir, require_enabled=False)     # a clearer reason, if that is it
             tail = "".join("\n    " + line for line in output.strip().splitlines()[-5:])
-            raise RuntimeError(f"Deterministic run '{run}' failed ({e}). Last lines of {log}:{tail}") from e
-        with open(log, errors="replace") as f:
+            raise RuntimeError(f"Deterministic run '{run}' failed ({e}). Last lines of {log_path}:{tail}") from e
+        with open(log_path, errors="replace") as f:
             output = f.read()
         check_mode(output, backend.ca_dir)
         lines[run] = result_lines(output)

@@ -81,7 +81,7 @@ def test_tune_and_steps_set_up_the_run_alike(tmp_path, monkeypatch):
     class Fake:
         def __init__(self, output, **kwargs):
             created.append(kwargs)
-            self.backend = "amd"
+            self.vendor = "amd"
 
     monkeypatch.setattr(backend, "BenchmarkBackend", Fake)
     header = tmp_path / "mine.h"
@@ -97,7 +97,7 @@ def test_tune_and_steps_set_up_the_run_alike(tmp_path, monkeypatch):
 
 def test_missing_parameter_file_is_an_error(tmp_path, monkeypatch):
     (tmp_path / "events" / "ds").mkdir(parents=True)
-    monkeypatch.setattr(backend, "BenchmarkBackend", lambda output, **kwargs: type("B", (), {"backend": "amd"})())
+    monkeypatch.setattr(backend, "BenchmarkBackend", lambda output, **kwargs: type("B", (), {"vendor": "amd"})())
     args = tune.parse_args(["--workdir", str(tmp_path), "--env-setup", "none", "--dataset", "ds",
                             "--parameter-file", str(tmp_path / "missing.h")])
     with pytest.raises(ValueError, match="not found"):
