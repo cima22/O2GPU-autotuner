@@ -84,16 +84,26 @@ def test_device_limits(vendor, prepared_env, capsys):
     Fails if it fell back to defaults."""
     device = config.gpu() or 0
     props = gpu.device_query(vendor, prepared_env, device)
-    warp, limits = gpu.device_limits(vendor, prepared_env, device)
+    warp, limits, pci = gpu.device_limits(vendor, prepared_env, device)
     warnings = capsys.readouterr().out
     with capsys.disabled():
         print(f"\n[device {device}] queried properties:")
         for name, value in (props or {}).items():
             print(f"  {name:<22} {value}")
-        print(f"[limits used by the tuner] warp size {warp}, {limits}")
+        print(f"[limits used by the tuner] warp size {warp}, {limits}, PCI address {pci}")
         if warnings:
             print(warnings)
     assert props is not None and "[WARN]" not in warnings, "the device query failed and defaults were used (see above)"
+
+
+def test_monitor_reads_the_gpu(vendor, prepared_env):
+    """The clocks, temperature, power and load the tuner records during each profiled run (gpu.Monitor)."""
+    _, _, pci = gpu.device_limits(vendor, prepared_env, config.gpu() or 0)
+    monitor = gpu.Monitor(vendor, pci, prepared_env)
+    assert monitor.read is not None, f"no monitoring interface for the GPU at {pci}"
+    sample = monitor.read()
+    print(f"\n[monitor] GPU at {pci}: {sample}")
+    assert sample["sclk_mhz"] is not None and sample["temp_c"] is not None
 
 
 def test_profiler(vendor, prepared_env, tmp_path):

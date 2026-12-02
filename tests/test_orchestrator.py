@@ -236,4 +236,8 @@ def test_steps_are_timed_on_their_kernels(tmp_path):
     orch, tuners, be = linked_setup(tmp_path)
     orch.run_iteration()
     timed = [c[1] for c in be.calls if c[0] == "busy_times_ms"]
-    assert sorted(timed) == sorted(list(t.kernels) for t in tuners.values())
+    for t in tuners.values():
+        assert list(t.kernels) in timed
+        if len(t.units) > 1:     # each entry's own kernels and the rest of the step, for the per-entry times
+            for entry, kernels in t.units.items():
+                assert kernels in timed and [k for k in t.kernels if k not in kernels] in timed

@@ -12,7 +12,7 @@ from O2GPU_autotuner.backend import add_run_options, prepare_run
 from O2GPU_autotuner.orchestrator import Orchestrator
 from O2GPU_autotuner.step_tuner import StepTuner
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("O2GPU_autotuner.tune")   # not __name__: "__main__" under python -m, outside the tuner's logger
 
 AUTO = "auto"            # --tune-spaces value (the default): find the steps from a profiling run of the defaults
 AUTO_SPACES = "tune_spaces"   # <output>/tune_spaces: the steps found for this output

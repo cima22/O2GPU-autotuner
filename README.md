@@ -89,18 +89,32 @@ The minimum blocks per SM/CU is always sampled, up to what fits. A `PAR_*` entry
 `do_not_tune.yaml` lists the parameters never changed, with their reasons: `PAR_TPC_MERGER_REBUILD_CONSTRAINED_ROW_MEMORY`, `PAR_AMD_EUS_PER_CU`, `PAR_DEDX_STORAGE_TYPE`, `PAR_MERGER_INTERPOLATION_ERROR_TYPE`. Tune spaces holding one are refused, and the header rewrite refuses to change them.
 
 ### Trial 0
-Before the first trial the tuner benchmarks the base header and adds it to every study as trial 0, so a step's best trial is never worse than its default (`o2gpu-analyze` then keeps that step's defaults). Defaults outside the search space are mapped to the closest sampled values; e.g. on AMD, `960, 8` asks for more waves per EU than fit, which `hipcc` ignores, so trial 0 holds no minimum there. Its user attributes keep the exact defaults.
+Before the first trial the tuner benchmarks the base header and adds it to every study as trial 0, so TPE knows the default of every step. `o2gpu-analyze` always measures the defaults again in its selection. Defaults outside the search space are mapped to the closest sampled values; e.g. on AMD, `960, 8` asks for more waves per EU than fit, which `hipcc` ignores, so trial 0 holds no minimum there. Its user attributes keep the exact defaults.
+
+### What a trial records
+Besides its value, each trial has these user attributes in the study:
+- `measured_ms`: the step time of its own run. TPE often proposes a configuration again; the trial's value is then the mean of all runs of that configuration, so one lucky run does not stay the best.
+- `own_ms:<entry>` and `rest_ms:<entry>` (steps of several entries): the busy time of the entry's kernels, and of the step's other kernels. They show how much an entry's launch bounds move its own time, and whether they also move the rest of the step.
+- `run_start` (unix time of the run, the same in every step's trial of an iteration) and the GPU during the reconstruction: `gpu_sclk_mhz_mean`, `gpu_sclk_mhz_min`, `gpu_mclk_mhz_mean`, `gpu_temp_c_max`, `gpu_power_w_mean`, `gpu_samples`. On AMD they come from the amdgpu sysfs files of the GPU (found by its PCI address), on NVIDIA from `nvidia-smi`, sampled every 0.5 s. Throttling or a clock state shows up there.
 
 ### O2 bugs
 `o2gpu-tune` and `o2gpu-analyze` check the RTC source in the build's `libGPUTrackingHIP.so` / `libGPUTrackingCUDA.so` (else the O2 checkout) for known O2 bugs that make some launch bounds give wrong results (`o2_checks.py`), and print an alarm. Currently: in older O2, `GPUResolveSharedMemory` of `GMMergerResolve_step4` is sized by the threads of `step3`.
 
 ### Files of a run
-- `<output>/logs/`: `tune.log` (everything `o2gpu-tune` prints, with timestamps; `analyze.log` for `o2gpu-analyze`), `ca.log` (the output of every `ca` and `root` run) and `last_run.log` (the latest), `rtc.log` (latest compile) and `rtc_history.log`, `ca_launch_bounds.log`.
+- `<output>/logs/`: `tune.log` (everything `o2gpu-tune` prints, with timestamps; `analyze.log` for `o2gpu-analyze`), `ca.log` (the output of every `ca` and `root` run) and `last_run.log` (the latest), `rtc.log` (latest compile) and `rtc_history.log`, `ca_launch_bounds.log`, `gpu_samples.csv` (every GPU sample of every profiled run, by `run_start`).
 - `<output>/work/`: the header and parameter dump of the current trial, the RTC cache.
 - `<output>/`: one `<step>.db` study and `<step>_step_stats.csv` per step, `baseParams.h`, `run_config.yaml`, `tune_spaces/`.
 
 ## Analyzing
-`o2gpu-analyze <output>` writes the best configuration of every step as `optimized.h` and the dumps `optimized.par` / `default.par`, then validates it against the defaults with the dataset, events, build and GPU of the tuning (`run_config.yaml`; `--workdir`, `--gpu`, `--env-setup` override them).
+`o2gpu-analyze <output>` selects the best configuration of every step, writes it as `optimized.h` and the dumps `optimized.par` / `default.par`, then validates it against the defaults with the dataset, events, build and GPU of the tuning (`run_config.yaml`; `--workdir`, `--gpu`, `--env-setup` override them).
+
+### Selection
+The best trial of a study is the luckiest of many noisy runs, so it is measured again instead of trusted:
+- **Finalists.** The distinct configurations of each step are ranked by the mean of all their runs. Finalist *i* combines the *i*-th best of every step (`--finalists`, default 3). Steps are timed on their own kernels, so one profiled run measures every step's finalist at once.
+- **Measurement.** Each candidate is compiled once into an RTC cache of its own. Then `ca` runs under the profiler with the defaults and each finalist in turn, loading its cache: `--warmup` discarded rounds, then `--selection-rounds` rounds (default 5), the order rotating between rounds.
+- **Choice.** A step takes its fastest finalist only if Welch's test shows it faster than the defaults with `--confidence`; otherwise it keeps its defaults. If no step is faster, `optimized.par` is the default and nothing is validated.
+
+Results: `selection_samples.csv` (busy time of every step in every run, with the GPU clocks) and `selection_summary.yaml`. `--finalists 0` skips the runs and takes each step's best mean, as does `--deterministic-only`.
 
 Validation runs `ca` alternately with both configurations (ABBA order, against drift); each run gives one sample, the mean wall time of its events. Welch's t-test compares them, and the verdict is `IMPROVEMENT` or `SLOWDOWN` only if the confidence interval of the gain excludes zero. Options: `--repeats` (rounds, default 5), `--warmup` (default 1), `--confidence` (default 0.95), `--runs` (`ca --runs` when the tuning set no `--nEvents`). Results: `validation_samples.csv`, `validation_summary.yaml`; exit code 1 on a slowdown.
 ```

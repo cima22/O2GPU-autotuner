@@ -7,7 +7,7 @@
 The environment of ca/root is derived from the CMake cache of the build, as in o2gpu-tune (run pytest from a clean
 shell, without sourcing prepare.sh).
 
-Runs a 2-trial tuning on 1 event and validates it with 2 interleaved rounds.
+Runs a 2-trial tuning on 1 event, selects with 1 finalist in 2 rounds and validates with 2 interleaved rounds.
 Takes a few minutes; run before tagging a release, never in CI.
 """
 import os
@@ -44,12 +44,18 @@ def test_tuning_produces_studies(tuning_dir):
         trials = optuna.load_study(study_name=name, storage=storage).trials
         assert len(trials) == 3, f"{name}: expected the default configuration (trial 0) and 2 trials"
         assert trials[0].user_attrs.get("baseline"), f"{name}: trial 0 is not the default configuration"
+        assert "measured_ms" in trials[0].user_attrs and "run_start" in trials[0].user_attrs
     assert (tuning_dir / "run_config.yaml").exists() and (tuning_dir / "logs" / "tune.log").exists()
+    assert (tuning_dir / "logs" / "gpu_samples.csv").exists(), "no GPU samples recorded"
 
 
 def test_analyze_validates(tuning_dir):
-    cmd = [sys.executable, "-m", "O2GPU_autotuner.analyze", str(tuning_dir), "--repeats", "2", "--warmup", "0"]
+    cmd = [sys.executable, "-m", "O2GPU_autotuner.analyze", str(tuning_dir), "--finalists", "1",
+           "--selection-rounds", "2", "--repeats", "2", "--warmup", "1", "--runs", "1"]
     result = subprocess.run(cmd, timeout=1800)
     assert result.returncode in (0, 1)   # 1 = significant slowdown, still a valid run
-    for name in ("optimized.h", "optimized.par", "default.par", "validation_samples.csv", "validation_summary.yaml"):
+    for name in ("selection_samples.csv", "selection_summary.yaml", "optimized.h", "optimized.par", "default.par"):
         assert (tuning_dir / name).exists(), name
+    # validated only when a step beats its defaults (2 tuning trials rarely do)
+    assert (tuning_dir / "validation_summary.yaml").exists() or "No step beats its defaults" in \
+        (tuning_dir / "logs" / "analyze.log").read_text()

@@ -3,7 +3,9 @@
 import argparse
 import csv
 import logging
+import math
 import os
+import shutil
 from dataclasses import asdict, dataclass
 
 import numpy as np
@@ -12,11 +14,11 @@ import yaml
 from optuna.study import get_all_study_summaries
 from scipy import stats as sps
 
-from O2GPU_autotuner import config, deterministic, environment, o2_checks
+from O2GPU_autotuner import base_header, config, deterministic, environment, o2_checks, spaces, traces
 from O2GPU_autotuner.backend import BenchmarkBackend
-from O2GPU_autotuner.step_tuner import BASELINE_ATTR
+from O2GPU_autotuner.step_tuner import BASELINE_ATTR, TUNE_SPACE_ATTR, config_key, measured_value, trial_config
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("O2GPU_autotuner.analyze")   # not __name__: "__main__" under python -m, outside the tuner's logger
 
 DEFAULT = "default"
 OPTIMIZED = "optimized"
@@ -122,71 +124,171 @@ def format_report(c):
 
 # --------------------------------------------------------------------------- tuning results
 
-def load_best_from_db(db_path):
-    storage = f"sqlite:///{db_path}"
-    summaries = get_all_study_summaries(storage=storage)
-    if not summaries:
-        raise RuntimeError("No studies found in DB")
+@dataclass
+class StepResult:
+    """A tuned step: the kernels it is timed on and its distinct configurations, best first."""
+    name: str
+    kernels: list       # trace names (krnl_...)
+    ranked: list        # [(config, mean ms over its runs, number of runs)], by mean; without the default configuration
 
-    study_name = summaries[0].study_name
-    study = optuna.load_study(study_name=study_name, storage=storage)
-    best = study.best_trial
 
-    return study_name, best.value, best.params, best.user_attrs
+def ranked_configs(study):
+    """[(config, mean ms, runs)] of the distinct configurations of a study's finished trials (trial_config), by the
+    mean step time of all their runs, not by the single luckiest run (the trial values already average the runs of a
+    configuration proposed again, see StepTuner.tell; this also covers studies made before that). The default
+    configuration (baseline trial) is left out: the selection always measures it."""
+    runs = {}
+    for t in study.get_trials(deepcopy=False, states=(optuna.trial.TrialState.COMPLETE,)):
+        if t.user_attrs.get(BASELINE_ATTR) or not math.isfinite(measured_value(t)):
+            continue
+        cfg = trial_config(t.params, t.user_attrs)
+        runs.setdefault(config_key(cfg), (cfg, []))[1].append(measured_value(t))
+    return sorted(((cfg, float(np.mean(v)), len(v)) for cfg, v in runs.values()), key=lambda r: r[1])
 
-def reshape_config(flat_params, user_attrs):
-    kernel_updates = {}
-    macro_updates = {}
-    # macros from params, or from user_attrs where the baseline trial stores the exact defaults
-    for key, value in flat_params.items():
-        if key.startswith("PAR_"):
-            macro_updates[key] = value
-    # everything else from user_attrs ONLY
-    for key, value in user_attrs.items():
-        if key.startswith("PAR_"):
-            macro_updates[key] = value
-        elif key.endswith("_block_size"):
-            kernel = key[:-len("_block_size")]
-            kernel_updates.setdefault(kernel, {})["block_size"] = value
-        elif key.endswith("_blocks_per_sm"):
-            kernel = key[:-len("_blocks_per_sm")]
-            kernel_updates.setdefault(kernel, {})["blocks_per_sm"] = value
-    # validation
-    for k, v in kernel_updates.items():
-        if "block_size" not in v or "blocks_per_sm" not in v:
-            raise RuntimeError(f"Incomplete kernel config: {k}")
 
-    return {**kernel_updates, **macro_updates}
-
-def extract_best_configs(workdir):
-    """Merge the best trial of every study (*.db) in `workdir`. Returns (params, user_attrs)."""
+def load_steps(workdir, header_text, tune_space_dir=None):
+    """[StepResult] of the studies (*.db) in `workdir`. A step's kernels come from its tune space (recorded in the
+    study, else <step>.yaml of `tune_space_dir`) and the links of the base header (base_header.step_kernels).
+    Unreadable studies are skipped with an error. Raises FileNotFoundError if there is none."""
     db_files = sorted(f for f in os.listdir(workdir) if f.endswith(".db"))
     if not db_files:
         raise FileNotFoundError("No .db files found")
-    merged_config = {}
-    merged_user_attrs = {}
+    steps = []
     for db in db_files:
-        db_path = os.path.join(workdir, db)
+        storage = f"sqlite:///{os.path.join(workdir, db)}"
         try:
-            study_name, value, params, user_attrs = load_best_from_db(db_path)
+            name = get_all_study_summaries(storage=storage)[0].study_name
+            study = optuna.load_study(study_name=name, storage=storage)
+            space = study.user_attrs.get(TUNE_SPACE_ATTR) or spaces.load_spaces(tune_space_dir, [name])[name]
         except Exception as e:
             log.error(f"Failed reading {db}: {e}")
             continue
-        default = ("\n  -> the best trial is the default configuration: this step keeps its defaults"
-                   if user_attrs.get(BASELINE_ATTR) else "")
-        log.info(f"{db}:\n  study: {study_name}\n  best value: {value}\n  params: {params}\n"
-                 f"  user attrs: {user_attrs}{default}\n")
-        for k, v in params.items():
-            if k in merged_config:
-                log.warning(f"Overwriting key: {k}")
-            merged_config[k] = v
-        for k, v in user_attrs.items():
-            if k == BASELINE_ATTR:
+        ranked = ranked_configs(study)
+        if not ranked:
+            log.info(f"{name}: no finished trial besides the defaults: keeps its defaults")
+            continue
+        steps.append(StepResult(name, list(base_header.step_kernels(header_text, space)), ranked))
+        best, mean, n = ranked[0]
+        log.info(f"{name}: {len(ranked)} configurations; best mean {mean:.3f} ms over {n} runs: {best}")
+    return steps
+
+
+def merged(configs):
+    """One configuration of all steps from a list of step configurations."""
+    result = {}
+    for cfg in configs:
+        result.update(cfg)
+    return result
+
+
+# --------------------------------------------------------------------------- selection of the best configurations
+
+FINALIST = "finalist"
+
+
+def selection_candidates(steps, finalists):
+    """{label: (configuration of all steps, {step: key of its configuration})}: the defaults, and finalist i made of
+    the i-th best configuration of every step (a step with fewer configurations repeats its last; a finalist equal to
+    the previous one is left out). Steps are timed on their own kernels, so one profiled run measures every step's
+    finalist i at once."""
+    candidates = {DEFAULT: ({}, {s.name: DEFAULT for s in steps})}
+    for i in range(finalists):
+        picks = {s.name: s.ranked[min(i, len(s.ranked) - 1)][0] for s in steps}
+        keys = {n: config_key(c) for n, c in picks.items()}
+        if any(keys == k for _, k in candidates.values()):
+            break
+        candidates[f"{FINALIST}{i + 1}"] = (merged(picks.values()), keys)
+    return candidates
+
+
+def measure_candidates(backend, steps, candidates, header_file, scratch, rounds, warmup=1):
+    """Compile each candidate configuration into an RTC cache of its own, then profile ca with each in turn (ca loads
+    its cache without compiling): `warmup` discarded rounds and `rounds` measured ones, the order rotating between
+    rounds so that a drift hits every candidate alike. Returns ({step: {config key: [busy ms per run]}}, rows for
+    selection_samples.csv). A candidate that fails to compile is left out, a failed run is skipped."""
+    labels = []
+    dumps, caches = {}, {}
+    for label in candidates:
+        dumps[label] = os.path.join(scratch, f"selection_{label}.par")
+        caches[label] = os.path.join(scratch, f"rtccache_{label}")
+        shutil.rmtree(caches[label], ignore_errors=True)   # may hold another configuration from an earlier selection
+        os.makedirs(caches[label])
+        backend.update_param_file(candidates[label][0], header_file, dump_path=dumps[label])
+        log.info(f"Compiling {label}")
+        try:
+            backend.rtc(dump=dumps[label], cache_dir=caches[label])
+            labels.append(label)
+        except (RuntimeError, TimeoutError) as e:
+            log.warning(f"{label} does not compile ({e}, see {backend.rtc_log}): left out")
+    samples = {s.name: {} for s in steps}
+    rows = []
+    for r in range(warmup + rounds):
+        measured = r >= warmup
+        for label in labels[r % len(labels):] + labels[:r % len(labels)]:
+            log.info(f"{'Round ' + str(r - warmup + 1) + '/' + str(rounds) if measured else 'Warm-up'}: {label}")
+            try:
+                backend.profile_benchmark(dump=dumps[label], cache_dir=caches[label])
+            except (RuntimeError, TimeoutError) as e:
+                log.warning(f"Run of {label} failed ({e}): no sample")
                 continue
-            if k in merged_user_attrs:
-                log.warning(f"Overwriting key: {k}")
-            merged_user_attrs[k] = v
-    return merged_config, merged_user_attrs
+            if not measured:
+                continue
+            for s in steps:
+                value = traces.mean_std(backend.busy_times_ms(s.kernels))[0]
+                if math.isfinite(value):
+                    samples[s.name].setdefault(candidates[label][1][s.name], []).append(value)
+                rows.append({"round": r - warmup, "candidate": label, "step": s.name, "busy_ms": value,
+                             **backend.last_run})
+    return samples, rows
+
+
+def choose(steps, samples, confidence):
+    """{step: (chosen configuration or None for the defaults, Comparison of the defaults with the best finalist)}.
+    A step takes its best finalist (by mean) only if it is faster than the defaults with `confidence`; otherwise it
+    keeps its defaults, since the tuned configuration is not shown to be better."""
+    chosen = {}
+    for s in steps:
+        by_key = {config_key(cfg): cfg for cfg, _, _ in s.ranked}
+        step_samples = samples.get(s.name, {})
+        default = step_samples.get(DEFAULT, [])
+        finalists = {k: v for k, v in step_samples.items() if k != DEFAULT and v}
+        if not default or not finalists:
+            log.warning(f"{s.name}: not measured (failed runs): keeps its defaults")
+            chosen[s.name] = (None, None)
+            continue
+        best = min(finalists, key=lambda k: np.mean(finalists[k]))
+        c = compare(default, finalists[best], confidence)
+        chosen[s.name] = (by_key[best] if c.verdict == IMPROVEMENT else None, c)
+    return chosen
+
+
+def format_selection(chosen):
+    lines = ["========== SELECTION (busy ms per event of each step) ==========",
+             f"{'step':36s} {'default':>9s} {'best':>9s} {'gain':>7s} {'CI':>17s}  choice"]
+    for name, (cfg, c) in chosen.items():
+        if c is None:
+            lines.append(f"{name:36s} {'not measured':>45s}  defaults")
+            continue
+        ci = f"[{c.improvement_ci_low_pct:+.1f}, {c.improvement_ci_high_pct:+.1f}] %"
+        lines.append(f"{name:36s} {c.mean_default:9.3f} {c.mean_optimized:9.3f} {c.improvement_pct:+6.1f}% {ci:>17s}  "
+                     f"{'tuned' if cfg is not None else 'defaults (' + c.verdict + ')'}")
+    lines.append("=" * 64)
+    return "\n".join(lines)
+
+
+def write_selection(workdir, rows, chosen):
+    if rows:
+        fields = list(dict.fromkeys(k for row in rows for k in row))
+        with open(os.path.join(workdir, "selection_samples.csv"), "w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(rows)
+    summary = {name: {"choice": "tuned" if cfg is not None else "defaults", "config": cfg,
+                      "comparison": {k: (v.item() if hasattr(v, "item") else v) for k, v in asdict(c).items()} if c else None}
+               for name, (cfg, c) in chosen.items()}
+    with open(os.path.join(workdir, "selection_summary.yaml"), "w") as f:
+        yaml.safe_dump(summary, f, sort_keys=False)
+
 
 def measurement_order(repeats):
     """ABBA ordering: alternate which configuration runs first in each round, so that
@@ -255,10 +357,19 @@ def run_deterministic_check(det_dir, workdir, run_config, param_file, tuned_conf
 
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description="Extract best configs from Optuna studies, write param and header files, and validate them against the defaults.")
+    parser = argparse.ArgumentParser(description="Select the best configuration of every step of a tuning by measuring "
+                                     "the finalists against the defaults, write param and header files, and validate "
+                                     "them against the defaults.")
     parser.add_argument("directory", help="Tuning directory")
+    parser.add_argument("--finalists", type=int, default=3,
+                        help="Best configurations of each step (by mean over their runs in the tuning) measured again "
+                             "against the defaults, in profiled runs; a step keeps its defaults unless its best finalist "
+                             "is faster with --confidence. 0: no selection runs, take each step's best mean (default: 3)")
+    parser.add_argument("--selection-rounds", type=int, default=5,
+                        help="Measured rounds of the selection, each one profiled run per candidate (default: 5)")
     parser.add_argument("--repeats", type=int, default=5, help="Interleaved measurement rounds per configuration (default: 5)")
-    parser.add_argument("--warmup", type=int, default=1, help="Discarded warm-up rounds before measuring (default: 1)")
+    parser.add_argument("--warmup", type=int, default=1,
+                        help="Discarded warm-up rounds before measuring, in the selection and the validation (default: 1)")
     parser.add_argument("--confidence", type=float, default=0.95, help="Confidence level of the reported interval (default: 0.95)")
     parser.add_argument("--runs", type=int, default=12,
                         help="Benchmark runs (`ca --runs`) per measurement, averaged into one sample; only used when "
@@ -283,6 +394,10 @@ def parse_args(argv=None):
         parser.error(f"--deterministic-only needs --deterministic-workdir (or ${DETERMINISTIC_WORKDIR_VAR})")
     if args.repeats < 1:
         parser.error("--repeats must be >= 1")
+    if args.finalists < 0:
+        parser.error("--finalists must be >= 0")
+    if args.selection_rounds < 2:
+        parser.error("--selection-rounds must be >= 2 (a confidence interval needs two samples)")
     if args.warmup < 0:
         parser.error("--warmup must be >= 0")
     if args.runs < 1:
@@ -307,26 +422,48 @@ def main(argv=None, backend_factory=BenchmarkBackend):
         log.error(e)
         return 1
     o2_checks.warn_about_bugs(ca_dir, environment.find_o2_dir(ca_dir), run_config["backend"])
-    log.info("\n========== EXTRACTING BEST CONFIGS ==========\n")
+    log.info("\n========== TUNED CONFIGURATIONS ==========\n")
+    param_file = os.path.realpath(str(run_config["parameter_file"]))
     try:
-        merged_config, merged_user_attrs = extract_best_configs(workdir)
-    except FileNotFoundError as e:
+        with open(param_file, errors="replace") as f:
+            header_text = f.read()
+        steps = load_steps(workdir, header_text, run_config["tune_spaces"])
+    except (FileNotFoundError, OSError) as e:
         log.error(e)
         return 1
 
-    log.info("\n========== WRITING PARAM FILE ==========\n")
     dumps = {DEFAULT: os.path.join(workdir, "default.par"), OPTIMIZED: os.path.join(workdir, "optimized.par")}
     header_path = os.path.join(workdir, "optimized.h")
-    param_file = os.path.realpath(str(run_config["parameter_file"]))
-    reshaped_config = reshape_config(merged_config, merged_user_attrs)
     try:
         backend = backend_factory(workdir, backend=str(run_config["backend"]), num_runs=args.runs, env=child_env,
                                   ca_dir=ca_dir, gpu=gpu, dataset=run_config["dataset"],
                                   num_events=run_config["nEvents"])
+        if args.finalists and not args.deterministic_only:
+            log.info(f"\n========== SELECTION: defaults and {args.finalists} finalists, {args.warmup} warm-up + "
+                     f"{args.selection_rounds} rounds ==========\n")
+            scratch = os.path.join(workdir, "work")
+            os.makedirs(scratch, exist_ok=True)
+            samples, rows = measure_candidates(backend, steps, selection_candidates(steps, args.finalists), param_file,
+                                               scratch, args.selection_rounds, warmup=args.warmup)
+            if not any(samples.values()):
+                log.error("No run of the selection gave a measurement (see logs/ca.log): nothing selected")
+                return 1
+            chosen = choose(steps, samples, args.confidence)
+            write_selection(workdir, rows, chosen)
+            log.info("\n" + format_selection(chosen))
+            log.info(f"Samples: {os.path.join(workdir, 'selection_samples.csv')}")
+            tuned_config = merged(cfg for cfg, _ in chosen.values() if cfg is not None)
+        else:
+            tuned_config = merged(s.ranked[0][0] for s in steps)
+
+        log.info("\n========== WRITING PARAM FILE ==========\n")
         backend.update_param_file({}, param_file, dump_path=dumps[DEFAULT])
-        backend.update_param_file(reshaped_config, param_file, modified_header_path=header_path, dump_path=dumps[OPTIMIZED])
+        backend.update_param_file(tuned_config, param_file, modified_header_path=header_path, dump_path=dumps[OPTIMIZED])
         log.info(f"Parameter file written to: {header_path}")
         log.info(f"Dump written to: {dumps[OPTIMIZED]}")
+        if not tuned_config:
+            log.info("No step beats its defaults: the optimized configuration is the default one, nothing to validate.")
+            return 0
 
         code = 0
         if not args.deterministic_only:
@@ -345,7 +482,7 @@ def main(argv=None, backend_factory=BenchmarkBackend):
         det_dir = os.path.realpath(os.path.expanduser(args.deterministic_workdir))
         log.info(f"\n========== DETERMINISTIC CHECK ({det_dir}) ==========\n")
         try:
-            result = run_deterministic_check(det_dir, workdir, run_config, param_file, reshaped_config, child_env,
+            result = run_deterministic_check(det_dir, workdir, run_config, param_file, tuned_config, child_env,
                                              gpu, backend_factory)
         except Exception as e:
             log.error(f"Deterministic check failed: {e}")

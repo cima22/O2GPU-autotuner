@@ -1,10 +1,12 @@
 """Running the ca of a standalone build: parameter dumps, RTC compiles, profiled runs and their kernel traces."""
+import csv
 import glob
 import logging
 import os
 import re
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Callable
@@ -18,6 +20,7 @@ log = logging.getLogger(__name__)
 
 # GPU memory ca allocates (--memSize). It must fit in the GPU's memory.
 GPU_MEMORY = 13_000_000_000
+STARTUP_S = 120   # allowance for ca's start-up in the stall timeout of a profiled run
 
 
 def detect_failing_kernels_amd(log_text):
@@ -120,7 +123,11 @@ class BenchmarkBackend:
         if self.vendor not in VENDORS:
             raise RuntimeError(f"Unknown GPU backend {self.vendor!r}: could not detect the GPU vendor (see the warnings above). "
                                "Pass --backend amd or --backend nvidia to set it explicitly.")
-        self.warp_size, self.limits = gpu_info.device_limits(self.vendor, self.env, self.gpu or 0)
+        self.warp_size, self.limits, self.pci = gpu_info.device_limits(self.vendor, self.env, self.gpu or 0)
+        self.monitor = gpu_info.Monitor(self.vendor, self.pci, self.env)
+        self.gpu_samples_csv = os.path.join(self.log_dir, "gpu_samples.csv")   # every sample of every profiled run
+        self.last_run = {}    # of the last profiled run: its start time (run_start, unix s) and gpu.summarize stats
+        self._views = None    # the events of the last profiled run's trace, read once (trace_views)
         self.gpu_lang = VENDORS[self.vendor].lang
         self.trace_file = os.path.join(self.output_folder, VENDORS[self.vendor].trace_file)
         self.profiler, self.profiler_options = profiler_command(self.vendor, self.output_folder)
@@ -144,8 +151,8 @@ class BenchmarkBackend:
             command += ["--gpuDevice", str(self.gpu)]
         return command + list(args)
 
-    def _rtc_cache_options(self):
-        return ["--RTCcacheOutput", "1", "--RTCTECHcacheFolder", os.path.join(self.rtc_cache_dir, "")]
+    def _rtc_cache_options(self, cache_dir=None):
+        return ["--RTCcacheOutput", "1", "--RTCTECHcacheFolder", os.path.join(cache_dir or self.rtc_cache_dir, "")]
 
     def _events_options(self):
         """-e <dataset> and the number of events (-n) or of runs over the dataset (--runs)."""
@@ -154,18 +161,21 @@ class BenchmarkBackend:
             return options + ["-n", str(self.num_events)]
         return options + ["--runs", str(self.num_runs)]
 
-    def _dataset_command(self, dump, *options):
-        """ca on the dataset with the launch bounds of the parameter dump `dump`, RTC-compiled."""
-        return self._ca(*self._events_options(), "--RTCenable", "1", *self._rtc_cache_options(),
+    def _dataset_command(self, dump, *options, cache_dir=None):
+        """ca on the dataset with the launch bounds of the parameter dump `dump`, RTC-compiled (or loaded from the RTC
+        cache in `cache_dir`, default this run's)."""
+        return self._ca(*self._events_options(), "--RTCenable", "1", *self._rtc_cache_options(cache_dir),
                         "--RTCTECHloadLaunchBoundsFromFile", dump, *options)
 
-    def rtc(self):
-        """Run-time compile the kernels with the launch bounds of this run's parameter dump. Raises RuntimeError /
-        TimeoutError if compilation fails. rtc_log holds only this attempt's output, so the failing kernels can be
-        read from it (detect_failing_kernels); every attempt is also appended to rtc_history.log."""
+    def rtc(self, dump=None, cache_dir=None):
+        """Run-time compile the kernels with the launch bounds of the parameter dump `dump` (default: this run's) into
+        the RTC cache in `cache_dir` (default: this run's), which profile_benchmark then loads without compiling.
+        Raises RuntimeError / TimeoutError if compilation fails. rtc_log holds only this attempt's output, so the failing
+        kernels can be read from it (detect_failing_kernels); every attempt is also appended to rtc_history.log."""
         history = os.path.join(self.log_dir, "rtc_history.log")
         command = self._ca("--noEvents", "--RTCenable", "1", "--RTCTECHrunTest", "2",
-                           "--RTCTECHloadLaunchBoundsFromFile", self.param_dump, *self._rtc_cache_options())
+                           "--RTCTECHloadLaunchBoundsFromFile", dump or self.param_dump,
+                           *self._rtc_cache_options(cache_dir))
         with open(history, "a") as f:
             f.write(f"\n===== RTC {datetime.now().isoformat(sep=' ', timespec='seconds')}: {' '.join(command)}\n")
         run_and_log(command, history, run_log_path=self.rtc_log, timeout=120, env=self.env, cwd=self.ca_dir)
@@ -184,12 +194,37 @@ class BenchmarkBackend:
         run_and_log(self._dataset_command(dump, *options), global_log or self.ca_log, run_log_path=log_path,
                     timeout=timeout, env=self.env, cwd=self.ca_dir)
 
-    def profile_benchmark(self):
-        """Run ca on the dataset under the profiler with this run's parameter dump: the kernel trace is in trace_file."""
-        command = [self.profiler, *self.profiler_options, *self._dataset_command(self.param_dump)]
-        timeout = 60 * self.num_events if self.num_events and self.num_events > 1 else 60 * self.num_runs  # stall check
-        run_and_log(command, self.ca_log, timeout=timeout, env=self.env, cwd=self.ca_dir)
+    def profile_benchmark(self, dump=None, cache_dir=None):
+        """Run ca on the dataset under the profiler with the parameter dump `dump` (default: this run's) and the RTC cache
+        in `cache_dir` (default: this run's; a cache holds one compiled configuration, so give each dump its own when
+        alternating between them). The kernel trace is in trace_file; the GPU's clocks, temperature and power during
+        the run in last_run and gpu_samples.csv."""
+        command = [self.profiler, *self.profiler_options, *self._dataset_command(dump or self.param_dump,
+                                                                                 cache_dir=cache_dir)]
+        # stall check: start-up (loading the RTC cache, preloading the events) + a budget per event or run
+        timeout = STARTUP_S + 60 * (self.num_events if self.num_events and self.num_events > 0 else self.num_runs)
+        self._views = None
+        self.last_run = {"run_start": round(time.time(), 3)}
+        self.monitor.start()
+        try:
+            run_and_log(command, self.ca_log, timeout=timeout, env=self.env, cwd=self.ca_dir)
+        finally:
+            self._record_gpu_samples(self.monitor.stop())
         self._postprocess_profiler_output()
+
+    def _record_gpu_samples(self, samples):
+        """Summarize a run's GPU samples into last_run (logged), and append them to gpu_samples.csv."""
+        if not samples:
+            return
+        self.last_run.update(gpu_info.summarize(samples))
+        log.info("GPU during the run: " + ", ".join(f"{k[len('gpu_'):]} {v}" for k, v in self.last_run.items()
+                                                     if k.startswith("gpu_")))
+        new = not os.path.exists(self.gpu_samples_csv)
+        with open(self.gpu_samples_csv, "a", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=["run_start", "t", *gpu_info.SAMPLE_FIELDS])
+            if new:
+                writer.writeheader()
+            writer.writerows({"run_start": self.last_run["run_start"], **s} for s in samples)
 
     def _postprocess_profiler_output(self):
         """Bring the profiler's kernel trace to trace_file."""
@@ -210,8 +245,10 @@ class BenchmarkBackend:
                     subprocess.run(command, cwd=self.output_folder, stdout=f, stderr=f, env=self.env)
 
     def trace_views(self):
-        """The kernel trace of the last profiled run, split into events (traces.split_events)."""
-        return traces.split_events(traces.read_trace(self.trace_file))
+        """The kernel trace of the last profiled run, split into events (traces.split_events); read once per run."""
+        if self._views is None:
+            self._views = traces.split_events(traces.read_trace(self.trace_file))
+        return self._views
 
     def busy_times_ms(self, kernel_names):
         """Per event of the last profiled run, the busy time (ms) of the kernels `kernel_names` (trace names)."""

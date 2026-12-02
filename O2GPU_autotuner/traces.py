@@ -14,6 +14,7 @@ log = logging.getLogger(__name__)
 LAST_KERNEL = "krnl_GPUTPCCompressionGatherKernels_multiBlock"
 
 TRACE_COLUMNS = ["Kernel_Name", "StartNs", "EndNs", "DurationMs"]
+KERNEL_COLUMN = "Kernel"   # added by split_events: the krnl_ name of the kernel (kernel_id)
 
 
 def _finalize_trace(df):
@@ -72,9 +73,11 @@ def read_trace(path):
 def split_events(trace, last_kernel=LAST_KERNEL):
     """Split a kernel table into per-event views, each ending with `last_kernel` (matched on the krnl_ name, so a
     profiler that adds a signature or suffix to the names still splits). Kernels after the last delimiter form a
-    final view; empty views are dropped."""
+    final view; empty views are dropped. The views have a KERNEL_COLUMN with the krnl_ name of each kernel (kernel_id),
+    computed once here for step_durations_ms, which runs for many kernel sets per trace."""
     ordered = trace.sort_values(by="StartNs").reset_index(drop=True)
-    indices = ordered.index[ordered["Kernel_Name"].map(kernel_id) == last_kernel].tolist()
+    ordered[KERNEL_COLUMN] = ordered["Kernel_Name"].map(kernel_id)
+    indices = ordered.index[ordered[KERNEL_COLUMN] == last_kernel].tolist()
     boundaries = [-1] + indices + [len(ordered)]
     views = []
     for i in range(len(boundaries) - 1):
@@ -107,7 +110,7 @@ def busy_ns(intervals):
 
 
 def step_durations_ms(events, kernel_names):
-    """Per event, the busy time (ms) of the kernels named exactly one of `kernel_names` (krnl_<X>, e.g.
+    """`events`: views of split_events. Per event, the busy time (ms) of the kernels named exactly one of `kernel_names` (krnl_<X>, e.g.
     krnl_GPUTPCExtrapolationTracking, which does not match krnl_GPUTPCExtrapolationTrackingCopyNumbers): the length of
     the union of their [start, end] intervals. Concurrent kernels count once, and the gaps between them, where only
     other kernels (of other steps) run, do not count, so a step's time depends only on its own kernels.
@@ -117,7 +120,7 @@ def step_durations_ms(events, kernel_names):
         return np.array([])
     durations = []
     for view in events:
-        sub = view[view["Kernel_Name"].map(kernel_id).isin(names)]
+        sub = view[view[KERNEL_COLUMN].isin(names)]
         if not sub.empty:
             durations.append(busy_ns(zip(sub["StartNs"], sub["EndNs"])) / 1e6)
     return np.array(durations, dtype=float)

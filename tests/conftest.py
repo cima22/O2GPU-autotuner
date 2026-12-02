@@ -32,6 +32,7 @@ class FakeBackend:
       bench_fail   profile_benchmark() raises RuntimeError
       detect       set returned by detect_failing_kernels()
       step_value   busy time returned by busy_times_ms() for any kernels
+      busy         if set, busy_times_ms() returns busy(dump of the last profile_benchmark, kernel names) instead
       wall_times   {dump_path: [array, array, ...]} consumed by get_sync_wall_times()
     Every call is recorded in `calls`.
     """
@@ -45,6 +46,8 @@ class FakeBackend:
         self.bench_fail = False
         self.detect = set()
         self.step_value = 1.0
+        self.busy = None
+        self.last_dump = None
         self.wall_times = {}
         self.compiled_configs = []
         self.written = []
@@ -52,6 +55,7 @@ class FakeBackend:
         self.benchmarks = 0
         self.dataset = None
         self.num_events = None
+        self.last_run = {}
 
     def update_param_file(self, kernels_config, filename, modified_header_path=None, dump_path=None):
         self.calls.append(("update_param_file", dict(kernels_config)))
@@ -61,8 +65,8 @@ class FakeBackend:
                 Path(path).write_text(repr(sorted(kernels_config.items())))
                 self.written.append(path)
 
-    def rtc(self):
-        self.calls.append(("rtc",))
+    def rtc(self, dump=None, cache_dir=None):
+        self.calls.append(("rtc", dump) if dump else ("rtc",))
         err = self.rtc_plan.pop(0) if self.rtc_plan else None
         if err is not None:
             raise err
@@ -70,14 +74,17 @@ class FakeBackend:
     def detect_failing_kernels(self):
         return set(self.detect)
 
-    def profile_benchmark(self, *args, **kwargs):
-        self.calls.append(("profile_benchmark",))
+    def profile_benchmark(self, dump=None, cache_dir=None):
+        self.calls.append(("profile_benchmark", dump) if dump else ("profile_benchmark",))
+        self.last_dump = dump
         self.benchmarks += 1
         if self.bench_fail:
             raise RuntimeError("Benchmark crashed with return code 139")
 
     def busy_times_ms(self, kernel_names):
         self.calls.append(("busy_times_ms", list(kernel_names)))
+        if self.busy is not None:
+            return np.array([self.busy(self.last_dump, list(kernel_names))])
         return np.array([self.step_value])
 
     def get_sync_wall_times(self, dump=None):

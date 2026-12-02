@@ -34,7 +34,7 @@ import yaml
 from O2GPU_autotuner import base_header, config, spaces, traces
 from O2GPU_autotuner.backend import add_run_options, prepare_run
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("O2GPU_autotuner.step_finder")   # not __name__: "__main__" under python -m, outside the tuner's logger
 
 NAMES_FILE = "_step_names.yaml"      # {step name: anchor unit}
 PAR_FILE = "_par_kernels.yaml"       # {PAR_X: unit whose step tunes it}

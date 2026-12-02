@@ -1,6 +1,8 @@
 # step_tuner.py
+import collections
 import csv
 import json
+import logging
 import math
 import os
 
@@ -9,8 +11,45 @@ from optuna.distributions import CategoricalDistribution, FloatDistribution, Int
 
 from O2GPU_autotuner import base_header, traces
 
+log = logging.getLogger(__name__)
+
 BASELINE_ATTR = "baseline"   # user attribute of the trial holding the default configuration (see record_baseline)
 TUNE_SPACE_ATTR = "tune_space"   # user attribute of the study: the tune space its trials were sampled from
+MEASURED_ATTR = "measured_ms"    # user attribute of a trial: the step time of its own run (its value is the mean of
+                                 # all runs of its configuration, see StepTuner.tell)
+OWN_ATTR = "own_ms:"             # + entry: busy time of the entry's kernels in the trial's run
+REST_ATTR = "rest_ms:"           # + entry: busy time of the step's other kernels in the trial's run
+
+
+def trial_config(params, user_attrs):
+    """The configuration a trial ran, as StepTuner.get_flat_params gives it ({kernel: {"block_size", "blocks_per_sm"},
+    "PAR_X": value}): PAR values from the params, or from the user attributes where the baseline trial stores the exact
+    defaults; the launch bounds from the user attributes only (the params hold the sampled fractions)."""
+    kernels, macros = {}, {}
+    for key, value in params.items():
+        if key.startswith("PAR_"):
+            macros[key] = value
+    for key, value in user_attrs.items():
+        if key.startswith("PAR_"):
+            macros[key] = value
+        elif key.endswith("_block_size"):
+            kernels.setdefault(key[:-len("_block_size")], {})["block_size"] = value
+        elif key.endswith("_blocks_per_sm"):
+            kernels.setdefault(key[:-len("_blocks_per_sm")], {})["blocks_per_sm"] = value
+    for k, v in kernels.items():
+        if "block_size" not in v or "blocks_per_sm" not in v:
+            raise RuntimeError(f"Incomplete kernel config: {k}")
+    return {**kernels, **macros}
+
+
+def config_key(config):
+    """A string identifying a configuration (trial_config / get_flat_params): equal for equal configurations."""
+    return json.dumps(config, sort_keys=True)
+
+
+def measured_value(trial):
+    """The step time measured in a finished trial's own run (studies before MEASURED_ATTR: its value)."""
+    return trial.user_attrs.get(MEASURED_ATTR, trial.value)
 
 
 def closest_value(distribution, value):
@@ -37,12 +76,20 @@ class StepTuner:
         self.config = tune_config
         self.kernels = kernels if kernels is not None else \
             {base_header.kernel_for(n): n for n in tune_config if not n.startswith("PAR_")}
+        self.units = collections.defaultdict(list)   # entry -> its kernels in the trace
+        for kernel, entry in self.kernels.items():
+            self.units[entry].append(kernel)
         self.backend = backend
         self.output_dir = output_dir
         if storage == "sqlite":
             storage = f"sqlite:///{output_dir}/{name}.db"
         self.study = optuna.create_study(study_name=name, direction="minimize", sampler=optuna.samplers.TPESampler(n_startup_trials=startup, multivariate=True), storage=storage, load_if_exists=True)
         self._check_tune_space(storage)
+        self.measurements = collections.defaultdict(list)   # config_key -> step times of all its runs (see tell)
+        for t in self.study.get_trials(deepcopy=False, states=(optuna.trial.TrialState.COMPLETE,)):
+            if math.isfinite(measured_value(t)):
+                self.measurements[config_key(trial_config(t.params, t.user_attrs))].append(measured_value(t))
+        self.measured_attrs = {}   # user attributes of the last measure(), set on the trial by tell / record_baseline
         self.trial = None
         self.params = {}   # param_name -> {block_size, blocks_per_sm}
         self.par_params = {}   # PAR_* -> value
@@ -67,11 +114,23 @@ class StepTuner:
         self.params = {}
         self.par_params = {}
         self.pruned = False
+        self.measured_attrs = {}
 
     def measure(self):
         """Mean busy time (ms) per event of this step's kernels in the last profiled run (NaN if they did not run).
-        Also appended, with the configuration, to <output_dir>/<step>_step_stats.csv."""
+        Also appended, with the configuration, to <output_dir>/<step>_step_stats.csv.
+        The trial gets (in measured_attrs) the GPU's clocks of the run and, in a step of several entries, the busy
+        time of each entry's kernels (OWN_ATTR) and of the step's other kernels (REST_ATTR): they show how much each
+        entry's own launch bounds move its own time, and whether they also move the rest of the step."""
         mean, std = traces.mean_std(self.backend.busy_times_ms(list(self.kernels)))
+        self.measured_attrs = dict(self.backend.last_run)
+        if len(self.units) > 1:
+            for entry, kernels in self.units.items():
+                rest = [k for k in self.kernels if k not in kernels]
+                for attr, timed in ((OWN_ATTR, kernels), (REST_ATTR, rest)):
+                    busy = traces.mean_std(self.backend.busy_times_ms(timed))[0]
+                    if math.isfinite(busy):     # NaN: the kernels did not run
+                        self.measured_attrs[attr + entry] = busy
         path = os.path.join(self.output_dir, f"{self.name}_step_stats.csv")
         new = not os.path.exists(path)
         with open(path, "a", newline="") as f:
@@ -82,10 +141,22 @@ class StepTuner:
         return mean
 
     def tell(self, value: float):
+        """Report the step time of the trial's run. TPE often proposes a configuration again: its trial then gets the
+        mean of all runs of that configuration (its own run in MEASURED_ATTR), so a lucky run does not stay the best."""
         if self.pruned:
             self.study.tell(self.trial, state=optuna.trial.TrialState.PRUNED)
-        else:
-            self.study.tell(self.trial, value)
+            return
+        for k, v in self.measured_attrs.items():
+            self.trial.set_user_attr(k, v)
+        if math.isfinite(value):
+            runs = self.measurements[config_key(self.get_flat_params())]
+            runs.append(value)
+            self.trial.set_user_attr(MEASURED_ATTR, value)
+            if len(runs) > 1:
+                value = sum(runs) / len(runs)
+                log.info(f"{self.name}: configuration run {len(runs)} times, told their mean {value:.3f} "
+                         f"(this run {runs[-1]:.3f})")
+        self.study.tell(self.trial, value)
 
     def sample_params(self):
         try:
@@ -200,6 +271,7 @@ class StepTuner:
         compile and benchmark, outside any Optuna trial."""
         self.trial = None
         self.pruned = False
+        self.measured_attrs = {}
         self.par_params = {k: v for k, v in config.items() if k.startswith("PAR_")}
         self.params = {k: dict(v) for k, v in config.items() if not k.startswith("PAR_")}
 
@@ -234,6 +306,9 @@ class StepTuner:
                 params[f"{name}_blocks_per_sm_fraction"] = (sampled + 0.5) / (max_bpsm + 1)
                 distributions[f"{name}_blocks_per_sm_fraction"] = FloatDistribution(0.0, 1.0)
             attrs.update({f"{name}_block_size": block_size, f"{name}_blocks_per_sm": blocks_per_sm})
+        attrs.update(self.measured_attrs)
+        attrs[MEASURED_ATTR] = value
+        self.measurements[config_key(self.get_flat_params())].append(value)
         self.study.add_trial(optuna.trial.create_trial(params=params, distributions=distributions,
                                                        user_attrs=attrs, value=value))
 

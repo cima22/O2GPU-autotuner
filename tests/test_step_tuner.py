@@ -5,7 +5,15 @@ from conftest import FakeBackend
 from optuna.distributions import CategoricalDistribution, IntDistribution
 from optuna.trial import TrialState
 
-from O2GPU_autotuner.step_tuner import BASELINE_ATTR, StepTuner, closest_value
+from O2GPU_autotuner.step_tuner import (
+    BASELINE_ATTR,
+    MEASURED_ATTR,
+    OWN_ATTR,
+    REST_ATTR,
+    StepTuner,
+    closest_value,
+    trial_config,
+)
 
 RANGE = {"block_size": {"type": "range", "min": 1, "max_value": "max_block_size", "step": 1}}
 
@@ -132,9 +140,8 @@ def test_pruned_flag_resets_on_next_ask(tmp_path):
 
 def test_study_persists_and_resumes(tmp_path):
     t = tuner(tmp_path, {"K": RANGE}, storage="sqlite")
-    for v in (3.0, 1.0, 2.0):
-        sample(t)
-        t.tell(v)
+    for block_size, v in ((64, 3.0), (128, 1.0), (192, 2.0)):   # distinct: a repeated one would be told a mean
+        enqueue_and_tell(t, block_size, v)
     assert (tmp_path / "step.db").exists()
     resumed = tuner(tmp_path, {"K": RANGE}, storage="sqlite")
     assert len(resumed.study.trials) == 3 and resumed.study.best_trial.value == 1.0
@@ -165,7 +172,8 @@ def test_baseline_is_trial_0_with_the_exact_defaults(tmp_path):
     t.record_baseline(42.0)
     trial = t.study.trials[0]
     assert trial.number == 0 and trial.state == TrialState.COMPLETE and trial.value == 42.0
-    assert trial.user_attrs == {BASELINE_ATTR: True, "K_block_size": 448, "K_blocks_per_sm": 3, "PAR_U": 2}
+    assert trial.user_attrs == {BASELINE_ATTR: True, "K_block_size": 448, "K_blocks_per_sm": 3, "PAR_U": 2,
+                                MEASURED_ATTR: 42.0}
     assert trial.params["K_block_size"] == 448 and trial.params["PAR_U"] == 2
     assert bpsm_from_fraction(trial.params["K_blocks_per_sm_fraction"], 5) == 3
     assert t.has_baseline()
@@ -260,3 +268,59 @@ def test_measure_times_the_step_kernels_and_logs_the_configuration(tmp_path):
     assert t.backend.calls[-1] == ("busy_times_ms", ["krnl_GPUTPCTrackletConstructor"])
     rows = (tmp_path / f"{t.name}_step_stats.csv").read_text().splitlines()
     assert rows[0] == "kernels_config,dataset,mean,std_dev" and rows[1].endswith(",ds,12.5,0.0")
+
+
+# ---------------------------------------------------------------- repeated configurations, per-entry times
+
+def test_trial_config_rejects_incomplete_kernel():
+    with pytest.raises(RuntimeError, match="Incomplete kernel config"):
+        trial_config({}, {"K_block_size": 128})
+
+
+def enqueue_and_tell(t, block_size, value):
+    t.study.enqueue_trial({"K_block_size": block_size, "K_blocks_per_sm_fraction": 0.0})
+    sample(t)
+    t.tell(value)
+    return t.study.trials[-1]
+
+
+def test_a_repeated_configuration_is_told_the_mean_of_its_runs(tmp_path):
+    t = tuner(tmp_path, {"K": {"block_size": {"type": "values", "values": [64, 128]}}})
+    first = enqueue_and_tell(t, 64, 90.0)
+    enqueue_and_tell(t, 128, 95.0)
+    second = enqueue_and_tell(t, 64, 110.0)
+    assert (first.value, first.user_attrs[MEASURED_ATTR]) == (90.0, 90.0)
+    assert (second.value, second.user_attrs[MEASURED_ATTR]) == (100.0, 110.0)
+    enqueue_and_tell(t, 64, math.inf)          # a failed run is not a measurement of the configuration
+    assert enqueue_and_tell(t, 64, 100.0).value == 100.0
+
+
+def test_repeated_configurations_survive_a_resume(tmp_path):
+    space = {"K": {"block_size": {"type": "values", "values": [64, 128]}}}
+    storage = f"sqlite:///{tmp_path}/step.db"
+    enqueue_and_tell(tuner(tmp_path, space, storage=storage), 64, 90.0)
+    assert enqueue_and_tell(tuner(tmp_path, space, storage=storage), 64, 110.0).value == 100.0
+
+
+def test_measure_records_the_run_and_the_time_of_each_entry(tmp_path):
+    t = tuner(tmp_path, {"A": RANGE, "B": RANGE, "C": RANGE})
+    busy = {("krnl_GPUTPCA",): 1.0, ("krnl_GPUTPCB",): 2.0, ("krnl_GPUTPCC",): float("nan"),
+            ("krnl_GPUTPCB", "krnl_GPUTPCC"): 2.0, ("krnl_GPUTPCA", "krnl_GPUTPCC"): 1.0,
+            ("krnl_GPUTPCA", "krnl_GPUTPCB"): 2.5, ("krnl_GPUTPCA", "krnl_GPUTPCB", "krnl_GPUTPCC"): 2.5}
+    t.backend.busy = lambda dump, kernels: busy[tuple(kernels)]
+    t.backend.last_run = {"run_start": 1.5, "gpu_sclk_mhz_mean": 1725.0}
+    sample(t)
+    assert t.measure() == 2.5
+    t.tell(2.5)
+    attrs = t.study.trials[-1].user_attrs
+    assert attrs["run_start"] == 1.5 and attrs["gpu_sclk_mhz_mean"] == 1725.0
+    assert {k: v for k, v in attrs.items() if k.startswith((OWN_ATTR, REST_ATTR))} == {
+        OWN_ATTR + "A": 1.0, REST_ATTR + "A": 2.0, OWN_ATTR + "B": 2.0, REST_ATTR + "B": 1.0,
+        REST_ATTR + "C": 2.5}                    # C did not run: no own time
+
+
+def test_a_single_entry_step_has_no_per_entry_times(tmp_path):
+    t = tuner(tmp_path, {"A": RANGE})
+    sample(t)
+    t.measure()
+    assert not [k for k in t.measured_attrs if k.startswith((OWN_ATTR, REST_ATTR))]

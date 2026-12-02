@@ -24,6 +24,9 @@ def run_studies(workdir, n=6):  # trials must match run_config.yaml below
     best = {}
     for i in range(n):
         for name, t in tuners.items():
+            # distinct configurations: a repeated one would be told the mean of its runs
+            kernel = "TrackletConstructor" if name == "tracklet" else "GMMergerCollect"
+            t.study.enqueue_trial({f"{kernel}_block_size": 32 * (i + 1)})
             t.ask()
             t.sample_params()
             value = 100.0 - i if name == "tracklet" else 50.0 + i   # tracklet best = last, merger best = first
@@ -58,52 +61,156 @@ def make_workdir(studies):
 
 # ---------------------------------------------------------------- best-config extraction
 
-def test_extract_and_reshape_round_trip(tmp_path, make_workdir):
+def steps_of(workdir):
+    return analyze.load_steps(str(workdir), "")
+
+
+def test_load_steps_best_configurations(tmp_path, make_workdir):
     workdir, best = make_workdir(tmp_path)
-    params, attrs = analyze.extract_best_configs(str(workdir))
-    reshaped = analyze.reshape_config(params, attrs)
-    expected = {**best["tracklet"], **best["merger"]}
-    assert reshaped == expected
+    steps = steps_of(workdir)
+    assert [s.name for s in steps] == ["merger", "tracklet"]
+    assert analyze.merged(s.ranked[0][0] for s in steps) == {**best["tracklet"], **best["merger"]}
+    tracklet = steps[1]
+    assert tracklet.kernels == ["krnl_GPUTPCTrackletConstructor", "krnl_GPUTPCTrackletSelector"]
+    assert [round(mean) for _, mean, _ in tracklet.ranked] == sorted(round(mean) for _, mean, _ in tracklet.ranked)
 
 
-def test_extract_skips_unreadable_db(tmp_path, capsys, make_workdir):
+def test_load_steps_skips_unreadable_db(tmp_path, capsys, make_workdir):
     workdir, _ = make_workdir(tmp_path)
     (workdir / "broken.db").write_text("not a database")
-    params, attrs = analyze.extract_best_configs(str(workdir))
+    assert [s.name for s in steps_of(workdir)] == ["merger", "tracklet"]
     assert "Failed reading broken.db" in capsys.readouterr().out
-    assert "TrackletConstructor_block_size" in attrs and "GMMergerCollect_block_size" in attrs
 
 
-def test_extract_without_db(tmp_path):
+def test_load_steps_without_db(tmp_path):
     with pytest.raises(FileNotFoundError):
-        analyze.extract_best_configs(str(tmp_path))
+        steps_of(tmp_path)
 
 
-def test_reshape_rejects_incomplete_kernel():
-    with pytest.raises(RuntimeError, match="Incomplete kernel config"):
-        analyze.reshape_config({}, {"K_block_size": 128})
+def tuned_study(tmp_path, values, space=None, baseline=None):
+    """A study of one kernel K: each value of `values` is (block size, step time); `baseline` the default's time."""
+    t = StepTuner("step", space or {"K": {"block_size": {"type": "values", "values": [64, 128, 256]}}}, FakeBackend(),
+                  str(tmp_path), startup=50, storage=None)
+    if baseline is not None:
+        t.set_baseline({"K": {"block_size": 512, "blocks_per_sm": 0}})
+        t.record_baseline(baseline)
+    for block_size, value in values:
+        t.study.enqueue_trial({"K_block_size": block_size, "K_blocks_per_sm_fraction": 0.0})
+        t.ask()
+        t.sample_params()
+        t.tell(value)
+    return t.study
 
 
-def test_baseline_best_writes_the_exact_defaults(tmp_path, capsys):
-    """When no trial beats the default configuration (trial 0), analyze writes the defaults, also those outside the
-    search space (960, 8 asks for more blocks than fit; PAR 3 is not one of the values)."""
-    be = FakeBackend("amd", 64)
-    be.limits = {"max_threads_per_sm": 2560, "max_threads_per_block": 1024, "max_blocks_per_sm": 24}
-    defaults = {"tracklet": {"TrackletConstructor": {"block_size": 960, "blocks_per_sm": 8}, "TrackletSelector": {"block_size": 192, "blocks_per_sm": 0},
-                             "PAR_NEIGHBOURS_FINDER_UNROLL_GLOBAL": 3},
-                "merger": {"GMMergerCollect": {"block_size": 1024, "blocks_per_sm": 1}}}
-    for step, space in SPACES.items():
-        t = StepTuner(step, space, be, str(tmp_path), startup=2)
-        t.set_baseline(defaults[step])
-        t.record_baseline(10.0)
-        for i in range(3):
-            t.ask()
-            t.sample_params()
-            t.tell(20.0 + i)
-    params, attrs = analyze.extract_best_configs(str(tmp_path))
+def test_ranking_uses_the_mean_of_all_runs_and_leaves_out_the_defaults(tmp_path):
+    """A configuration lucky once (64: 90) ranks below one that is good in every run (128: 95, 95, 96): the mean of
+    64's three runs is 100. The defaults (50) are not a finalist: the selection always measures them."""
+    study = tuned_study(tmp_path, [(64, 90), (128, 95), (64, 105), (128, 95), (64, 105), (128, 96), (256, 99)],
+                        baseline=50)
+    ranked = analyze.ranked_configs(study)
+    assert [(cfg["K"]["block_size"], round(mean, 3), n) for cfg, mean, n in ranked] == \
+        [(128, 95.333, 3), (256, 99.0, 1), (64, 100.0, 3)]
+
+
+# ---------------------------------------------------------------- selection
+
+def two_steps():
+    a = [({"A": {"block_size": bs, "blocks_per_sm": 0}}, 10.0 + i, 1) for i, bs in enumerate((64, 128, 192))]
+    b = [({"B": {"block_size": 256, "blocks_per_sm": 0}}, 20.0, 1)]
+    return [analyze.StepResult("a", ["krnl_GPUTPCA"], a), analyze.StepResult("b", ["krnl_GPUTPCB"], b)]
+
+
+def test_selection_candidates_combine_the_ith_best_of_every_step():
+    candidates = analyze.selection_candidates(two_steps(), 2)
+    assert list(candidates) == ["default", "finalist1", "finalist2"]
+    assert candidates["default"] == ({}, {"a": "default", "b": "default"})
+    assert candidates["finalist2"][0] == {"A": {"block_size": 128, "blocks_per_sm": 0},
+                                          "B": {"block_size": 256, "blocks_per_sm": 0}}   # b has one: repeated
+    assert candidates["finalist1"][1]["b"] == candidates["finalist2"][1]["b"]
+    assert list(analyze.selection_candidates(two_steps(), 5)) == ["default", "finalist1", "finalist2", "finalist3"]
+
+
+def test_measure_candidates_rotates_the_order_and_pools_equal_configurations(tmp_path):
+    be = FakeBackend()
+    steps = two_steps()
+    candidates = analyze.selection_candidates(steps, 2)
+    be.busy = lambda dump, kernels: {"default": 12.0, "finalist1": 10.0, "finalist2": 11.0}[
+        os.path.basename(dump)[len("selection_"):-len(".par")]] + (100 if kernels == ["krnl_GPUTPCB"] else 0)
+    samples, rows = analyze.measure_candidates(be, steps, candidates, "hdr.h", str(tmp_path), rounds=3, warmup=1)
+    compiled = [os.path.basename(c[1]) for c in be.calls if c[0] == "rtc"]
+    assert compiled == ["selection_default.par", "selection_finalist1.par", "selection_finalist2.par"]
+    runs = [os.path.basename(c[1]) for c in be.calls if c[0] == "profile_benchmark"]
+    assert runs == ["selection_default.par", "selection_finalist1.par", "selection_finalist2.par",    # warm-up
+                    "selection_finalist1.par", "selection_finalist2.par", "selection_default.par",
+                    "selection_finalist2.par", "selection_default.par", "selection_finalist1.par",
+                    "selection_default.par", "selection_finalist1.par", "selection_finalist2.par"]
+    key = {label: keys for label, (_, keys) in candidates.items()}
+    assert samples["a"] == {"default": [12.0] * 3, key["finalist1"]["a"]: [10.0] * 3, key["finalist2"]["a"]: [11.0] * 3}
+    assert samples["b"]["default"] == [112.0] * 3 and len(samples["b"]) == 2
+    assert sorted(samples["b"][key["finalist1"]["b"]]) == [110.0] * 3 + [111.0] * 3   # finalists 1 and 2 share b's
+    assert len(rows) == 3 * 3 * 2 and {r["candidate"] for r in rows} == {"default", "finalist1", "finalist2"}
+
+
+def test_a_candidate_that_does_not_compile_is_left_out(tmp_path):
+    be = FakeBackend()
+    be.rtc_plan = [None, RuntimeError("RTC failed"), None]       # finalist1 fails
+    steps = two_steps()
+    samples, _ = analyze.measure_candidates(be, steps, analyze.selection_candidates(steps, 2), "hdr.h", str(tmp_path),
+                                            rounds=2, warmup=0)
+    runs = {os.path.basename(c[1]) for c in be.calls if c[0] == "profile_benchmark"}
+    assert runs == {"selection_default.par", "selection_finalist2.par"} and len(samples["a"]) == 2
+
+
+def test_main_fails_when_no_run_is_measured(make_workdir, tmp_path, capsys):
+    workdir, _ = make_workdir(tmp_path)
+    be = FakeBackend()
+    be.bench_fail = True
+    assert analyze.main([str(workdir), "--finalists", "1"], backend_factory=lambda out, **kwargs: be) == 1
+    assert "No run of the selection gave a measurement" in capsys.readouterr().out
+
+
+def test_choose_keeps_the_defaults_unless_a_finalist_is_significantly_faster():
+    steps = two_steps()
+    key_a = {analyze.config_key(cfg): cfg for cfg, _, _ in steps[0].ranked}
+    k64, k128 = list(key_a)[:2]
+    k_b = analyze.config_key(steps[1].ranked[0][0])
+    samples = {"a": {"default": [12.0, 12.2, 11.9, 12.1], k64: [11.0, 11.1, 10.9, 11.0], k128: [10.5, 13.5, 9.0, 14.0]},
+               "b": {"default": [20.0, 20.4, 19.8, 20.1], k_b: [19.9, 20.3, 19.7, 20.2]}}
+    chosen = analyze.choose(steps, samples, 0.95)
+    assert chosen["a"][0] == key_a[k64] and chosen["a"][1].verdict == analyze.IMPROVEMENT   # 128 is noisy, 64 is best
+    assert chosen["b"][0] is None and chosen["b"][1].verdict == analyze.NO_DIFFERENCE
+    assert "defaults (no significant difference)" in analyze.format_selection(chosen)
+
+
+def test_main_selects_and_validates(make_workdir, tmp_path, capsys):
+    """End to end: the tracklet finalist is faster than its defaults, the merger ones are not."""
+    workdir, best = make_workdir(tmp_path)
+    be = FakeBackend()
+    finalist1 = str((workdir / "work" / "selection_finalist1.par").resolve())
+    noise = iter([0.1, -0.1, 0.05, -0.05, 0.0] * 100)
+    be.busy = lambda dump, kernels: (5.0 if dump == finalist1 and "krnl_GPUTPCTrackletConstructor" in kernels
+                                     else 10.0) + next(noise)
+    code = analyze.main([str(workdir), "--finalists", "1", "--selection-rounds", "4", "--repeats", "2"],
+                        backend_factory=lambda out, **kwargs: be)
+    assert code == 0
     out = capsys.readouterr().out
-    assert out.count("the best trial is the default configuration") == 2 and "Overwriting" not in out
-    assert analyze.reshape_config(params, attrs) == {**defaults["tracklet"], **defaults["merger"]}
+    assert "SELECTION" in out and "Verdict:" in out
+    summary = yaml.safe_load((workdir / "selection_summary.yaml").read_text())
+    assert summary["tracklet"]["choice"] == "tuned" and summary["merger"]["choice"] == "defaults"
+    assert summary["tracklet"]["config"] == best["tracklet"]
+    optimized = [c[1] for c in be.calls if c[0] == "update_param_file"][-1]
+    assert optimized == best["tracklet"]     # the merger keeps its defaults: not in the tuned configuration
+    with open(workdir / "selection_samples.csv", newline="") as f:
+        assert len(list(csv.DictReader(f))) == 4 * 2 * 2      # rounds x candidates x steps
+
+
+def test_main_without_a_better_step_writes_the_defaults(make_workdir, tmp_path, capsys):
+    workdir, _ = make_workdir(tmp_path)
+    be = FakeBackend()
+    assert analyze.main([str(workdir), "--finalists", "2"], backend_factory=lambda out, **kwargs: be) == 0
+    assert "No step beats its defaults" in capsys.readouterr().out
+    assert [c[1] for c in be.calls if c[0] == "update_param_file"][-2:] == [{}, {}]
+    assert not [c for c in be.calls if c[0] == "get_sync_wall_times"]
 
 
 # ---------------------------------------------------------------- interleaved measurement
@@ -142,7 +249,7 @@ def run_main(make_workdir, tmp_path, monkeypatch, default_ms, optimized_ms, argv
     real = workdir.resolve()
     be.wall_times = {str(real / "default.par"): [[x] for x in default_ms],
                      str(real / "optimized.par"): [[x] for x in optimized_ms]}
-    code = analyze.main([str(workdir), *argv], backend_factory=lambda out, **kwargs: be)
+    code = analyze.main([str(workdir), "--finalists", "0", *argv], backend_factory=lambda out, **kwargs: be)
     return code, workdir, be
 
 
@@ -158,7 +265,7 @@ def test_main_reports_significant_improvement(make_workdir, tmp_path, monkeypatc
         rows = list(csv.DictReader(f))
     assert len(rows) == 8 and {r["config"] for r in rows} == {"default", "optimized"}
     assert (workdir / "optimized.h").exists() and (workdir / "optimized.par").exists() and (workdir / "default.par").exists()
-    # the optimized dump is written from the best trials, the default one from an empty config
+    # with --finalists 0 the optimized dump is written from the best trials, the default one from an empty config
     assert be.calls[0] == ("update_param_file", {})
     assert "TrackletConstructor" in be.calls[1][1]
 
@@ -213,7 +320,8 @@ def test_main_missing_directory(tmp_path):
     assert analyze.main([str(tmp_path / "nope")], backend_factory=None) == 1
 
 
-@pytest.mark.parametrize("argv", [["d", "--repeats", "0"], ["d", "--warmup", "-1"], ["d", "--confidence", "1.5"], ["d", "--runs", "0"]])
+@pytest.mark.parametrize("argv", [["d", "--repeats", "0"], ["d", "--warmup", "-1"], ["d", "--confidence", "1.5"], ["d", "--runs", "0"],
+                                  ["d", "--finalists", "-1"], ["d", "--selection-rounds", "1"]])
 def test_parse_args_validation(argv):
     with pytest.raises(SystemExit):
         analyze.parse_args(argv)
@@ -221,7 +329,7 @@ def test_parse_args_validation(argv):
 
 def test_parse_args_defaults():
     a = analyze.parse_args(["d"])
-    assert (a.repeats, a.warmup, a.confidence, a.runs) == (5, 1, 0.95, 12)
+    assert (a.repeats, a.warmup, a.confidence, a.runs, a.finalists, a.selection_rounds) == (5, 1, 0.95, 12, 3, 5)
 
 
 @pytest.mark.parametrize("argv, expected", [([], 12), (["--runs", "3"], 3)])

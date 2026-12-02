@@ -194,7 +194,7 @@ def test_rocprofv3_without_trace_is_an_error(tmp_path):
 
 
 def test_amd_profiler_is_rocprofv3(tmp_path, monkeypatch):
-    monkeypatch.setattr(gpu, "device_limits", lambda *a, **k: (64, {}))
+    monkeypatch.setattr(gpu, "device_limits", lambda *a, **k: (64, {}, None))
     backend = BenchmarkBackend(str(tmp_path / "out"), backend="amd", env={"PATH": str(tmp_path)}, ca_dir=str(tmp_path))
     assert backend.profiler == "rocprofv3"
     assert backend.profiler_options[-1] == "--" and "--kernel-trace" in backend.profiler_options
