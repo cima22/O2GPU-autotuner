@@ -33,6 +33,7 @@ Each setting is taken from the command-line option, else the environment variabl
 | `--nEvents`: events per `ca` run | | 3 runs over the dataset |
 | `--backend`: `amd` or `nvidia` | | from the PCI vendor ids in sysfs |
 | `--step-threshold`: with automatic steps, drop the steps below this fraction of the GPU busy time | | 0.01 |
+| `--dropout-units`: entries TPE samples per trial in a step of more entries, see [Unit dropout](#unit-dropout); `0` samples all | | 3 |
 
 Several runs can share a build and a node, each with its own `--output` and `--gpu`:
 ```bash
@@ -89,7 +90,10 @@ The minimum blocks per SM/CU is always sampled, up to what fits. A `PAR_*` entry
 `do_not_tune.yaml` lists the parameters never changed, with their reasons: `PAR_TPC_MERGER_REBUILD_CONSTRAINED_ROW_MEMORY`, `PAR_AMD_EUS_PER_CU`, `PAR_DEDX_STORAGE_TYPE`, `PAR_MERGER_INTERPOLATION_ERROR_TYPE`. Tune spaces holding one are refused, and the header rewrite refuses to change them.
 
 ### Trial 0
-Before the first trial the tuner benchmarks the base header and adds it to every study as trial 0, so TPE knows the default of every step. `o2gpu-analyze` always measures the defaults again in its selection. Defaults outside the search space are mapped to the closest sampled values; e.g. on AMD, `960, 8` asks for more waves per EU than fit, which `hipcc` ignores, so trial 0 holds no minimum there. Its user attributes keep the exact defaults.
+Before the first trial the tuner benchmarks the base header and adds it to every study as trial 0, so TPE knows the default of every step. `o2gpu-analyze` always measures the defaults again in its validation. Defaults outside the search space are mapped to the closest sampled values; e.g. on AMD, `960, 8` asks for more waves per EU than fit, which `hipcc` ignores, so trial 0 holds no minimum there. Its user attributes keep the exact defaults.
+
+### Unit dropout
+Large steps have many dimensions (clusterizer 13, tracklet 18), too many for TPE to model jointly from a few hundred trials. After the startup trials, a step of more than `--dropout-units` entries (default 3) samples only that many entries per trial, chosen at random; the others keep the values of the step's best trial so far (Dropout-Copy, Li et al., IJCAI 2017). TPE then models only the sampled parameters, from all trials, while the step stays one study. An entry's block size and minimum blocks per SM are sampled or kept together, since they interact; a `PAR_*` entry counts as one entry. A trial sampled this way records the sampled entries in `tuned_entries`. In a simulation of the 16 h run, full TPE never beat the tracklet defaults by 1 % in half of the seeds, while dropout did in all of them by about trial 75.
 
 ### What a trial records
 Besides its value, each trial has these user attributes in the study:
@@ -111,10 +115,10 @@ Besides its value, each trial has these user attributes in the study:
 ### Selection
 The best trial of a study is the luckiest of many noisy runs, so it is measured again instead of trusted:
 - **Finalists.** The distinct configurations of each step are ranked by the mean of all their runs. Finalist *i* combines the *i*-th best of every step (`--finalists`, default 3). Steps are timed on their own kernels, so one profiled run measures every step's finalist at once.
-- **Measurement.** Each candidate is compiled once into an RTC cache of its own. Then `ca` runs under the profiler with the defaults and each finalist in turn, loading its cache: `--warmup` discarded rounds, then `--selection-rounds` rounds (default 5), the order rotating between rounds.
-- **Choice.** A step takes its fastest finalist only if Welch's test shows it faster than the defaults with `--confidence`; otherwise it keeps its defaults. If no step is faster, `optimized.par` is the default and nothing is validated.
+- **Measurement.** Each candidate is compiled once into an RTC cache of its own. Then `ca` runs under the profiler with each finalist in turn, loading its cache: `--warmup` discarded rounds, then `--selection-rounds` rounds (default 5), the order rotating between rounds.
+- **Choice.** Each step takes its fastest finalist. The defaults are not a candidate: a step's time depends on the output of the steps before it (e.g. a tuned tracklet step slows `GMMergerTrackFit_def` by 5 ms), so defaults measured with untuned upstream steps are no fair reference. The validation compares the whole configuration with the defaults.
 
-Results: `selection_samples.csv` (busy time of every step in every run, with the GPU clocks) and `selection_summary.yaml`. `--finalists 0` skips the runs and takes each step's best mean, as does `--deterministic-only`.
+Results: `selection_samples.csv` (busy time of every step in every run, with the GPU clocks) and `selection_summary.yaml`. `--finalists 0` or `1` skips the runs and takes each step's best mean; so does `--deterministic-only`, unless an earlier selection wrote `selection_summary.yaml`, whose choice it checks.
 
 Validation runs `ca` alternately with both configurations (ABBA order, against drift); each run gives one sample, the mean wall time of its events. Welch's t-test compares them, and the verdict is `IMPROVEMENT` or `SLOWDOWN` only if the confidence interval of the gain excludes zero. Options: `--repeats` (rounds, default 5), `--warmup` (default 1), `--confidence` (default 0.95), `--runs` (`ca --runs` when the tuning set no `--nEvents`). Results: `validation_samples.csv`, `validation_summary.yaml`; exit code 1 on a slowdown.
 ```

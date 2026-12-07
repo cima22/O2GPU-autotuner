@@ -10,6 +10,7 @@ from O2GPU_autotuner.step_tuner import (
     MEASURED_ATTR,
     OWN_ATTR,
     REST_ATTR,
+    TUNED_ATTR,
     StepTuner,
     closest_value,
     trial_config,
@@ -324,3 +325,53 @@ def test_a_single_entry_step_has_no_per_entry_times(tmp_path):
     sample(t)
     t.measure()
     assert not [k for k in t.measured_attrs if k.startswith((OWN_ATTR, REST_ATTR))]
+
+
+# ---------------------------------------------------------------- unit dropout
+
+VALUES = {"block_size": {"type": "values", "values": [64, 128, 256]}}
+FOUR_AND_PAR = {"K0": VALUES, "K1": VALUES, "K2": VALUES, "K3": VALUES, "PAR_X": {"type": "values", "values": [1, 2, 4]}}
+
+
+def entry_params(trial, entry):
+    return {k: v for k, v in trial.params.items() if k == entry or k.startswith(f"{entry}_")}
+
+
+def test_dropout_samples_some_entries_and_keeps_the_best_trial_for_the_others(tmp_path):
+    t = StepTuner("step", FOUR_AND_PAR, FakeBackend(), str(tmp_path), startup=4, storage=None, dropout_units=2)
+    for i in range(4):
+        sample(t)
+        assert TUNED_ATTR not in t.trial.user_attrs        # startup trials: all entries sampled
+        t.tell(10.0 + i)
+    for _ in range(10):
+        best = t.study.best_trial
+        sample(t)
+        tuned = t.trial.user_attrs[TUNED_ATTR]
+        assert len(tuned) == 2 and set(tuned) <= set(FOUR_AND_PAR)
+        for entry in set(FOUR_AND_PAR) - set(tuned):
+            assert entry_params(t.trial, entry) == entry_params(best, entry)
+        t.tell(100.0)
+
+
+@pytest.mark.parametrize("space, units", [(FOUR_AND_PAR, 0), (FOUR_AND_PAR, 5), ({"K0": VALUES, "K1": VALUES}, 2)])
+def test_no_dropout_when_off_or_in_steps_of_few_entries(tmp_path, space, units):
+    t = StepTuner("step", space, FakeBackend(), str(tmp_path), startup=2, storage=None, dropout_units=units)
+    for _ in range(6):
+        sample(t)
+        assert TUNED_ATTR not in t.trial.user_attrs
+        t.tell(1.0)
+
+
+def test_dropout_samples_an_entry_whose_best_block_size_no_longer_compiles(tmp_path):
+    space = {"K0": RANGE, "K1": RANGE, "K2": RANGE, "K3": RANGE}   # a cache limit narrows a range (values: not supported)
+    t = StepTuner("step", space, FakeBackend(), str(tmp_path), startup=2, storage=None, dropout_units=1)
+    t.study.enqueue_trial({f"K{i}_block_size": 256 for i in range(4)})
+    sample(t)
+    t.tell(1.0)                                            # the best trial
+    sample(t)
+    t.tell(5.0)
+    t.cache_block_size_limit["K0"] = 128
+    for _ in range(5):
+        sample(t)
+        assert "K0" in t.trial.user_attrs[TUNED_ATTR] and t.params["K0"]["block_size"] <= 128
+        t.tell(9.0)

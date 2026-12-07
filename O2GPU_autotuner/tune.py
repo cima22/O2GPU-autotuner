@@ -10,7 +10,7 @@ import time
 from O2GPU_autotuner import base_header, config, environment, spaces, step_finder
 from O2GPU_autotuner.backend import add_run_options, prepare_run
 from O2GPU_autotuner.orchestrator import Orchestrator
-from O2GPU_autotuner.step_tuner import StepTuner
+from O2GPU_autotuner.step_tuner import DEFAULT_DROPOUT_UNITS, StepTuner
 
 log = logging.getLogger("O2GPU_autotuner.tune")   # not __name__: "__main__" under python -m, outside the tuner's logger
 
@@ -122,6 +122,10 @@ def parse_args(argv=None):
     parser.add_argument("--step-threshold", type=float, default=step_finder.DEFAULT_THRESHOLD,
                         help="With automatic steps: drop the steps whose busy time is below this fraction of the GPU "
                              "busy time of an event (default 0.01)")
+    parser.add_argument("--dropout-units", type=int, default=DEFAULT_DROPOUT_UNITS,
+                        help="Unit dropout: after the startup trials, in a step of more entries, TPE samples this many "
+                             "random entries per trial and the others keep the values of the step's best trial "
+                             f"(default {DEFAULT_DROPOUT_UNITS}; 0: always sample all entries)")
     return parser.parse_args(argv)
 
 
@@ -134,6 +138,8 @@ def main(argv=None):
         tune_space_mode, tune_space_dir = tune_space_choice(args.tune_spaces)
         if not 0 <= args.step_threshold < 1:
             raise ValueError("--step-threshold is a fraction in [0, 1)")
+        if args.dropout_units < 0:
+            raise ValueError("--dropout-units must be >= 0")
         backend, parameter_file, env_setup = prepare_run(args, output_dir)
         with open(parameter_file, errors="replace") as f:
             header_text = f.read()
@@ -177,13 +183,17 @@ def main(argv=None):
     # The baseline (trial 0) takes one benchmark run of the time budget.
     n_trials, startup = resolve_trials(args.trials, args.startup, lambda: max(1, estimate_iterations(backend, time_budget_sec, parameter_file, profile_seconds) - 1))
     log.info(f"Running the default configuration (trial 0), then {n_trials} trials with {startup} startup trials.")
+    if args.dropout_units:
+        log.info(f"Unit dropout: after the startup trials, steps of more than {args.dropout_units} entries sample "
+                 f"{args.dropout_units} of them per trial.")
 
     step_tuners = {}
     for s in steps:
         kernels = base_header.step_kernels(header_text, step_spaces[s])
         log.info(f"Step {s} times {len(kernels)} kernels: {', '.join(k[len('krnl_'):] for k in kernels)}")
         try:
-            step_tuners[s] = StepTuner(s, step_spaces[s], backend, output_dir, startup, kernels=kernels)
+            step_tuners[s] = StepTuner(s, step_spaces[s], backend, output_dir, startup, kernels=kernels,
+                                       dropout_units=args.dropout_units)
         except ValueError as e:
             log.error(e)
             return 1

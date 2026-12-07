@@ -136,7 +136,7 @@ def ranked_configs(study):
     """[(config, mean ms, runs)] of the distinct configurations of a study's finished trials (trial_config), by the
     mean step time of all their runs, not by the single luckiest run (the trial values already average the runs of a
     configuration proposed again, see StepTuner.tell; this also covers studies made before that). The default
-    configuration (baseline trial) is left out: the selection always measures it."""
+    configuration (baseline trial) is left out: the validation compares with it."""
     runs = {}
     for t in study.get_trials(deepcopy=False, states=(optuna.trial.TrialState.COMPLETE,)):
         if t.user_attrs.get(BASELINE_ATTR) or not math.isfinite(measured_value(t)):
@@ -187,11 +187,12 @@ FINALIST = "finalist"
 
 
 def selection_candidates(steps, finalists):
-    """{label: (configuration of all steps, {step: key of its configuration})}: the defaults, and finalist i made of
-    the i-th best configuration of every step (a step with fewer configurations repeats its last; a finalist equal to
-    the previous one is left out). Steps are timed on their own kernels, so one profiled run measures every step's
-    finalist i at once."""
-    candidates = {DEFAULT: ({}, {s.name: DEFAULT for s in steps})}
+    """{label: (configuration of all steps, {step: key of its configuration})}: finalist i made of the i-th best
+    configuration of every step (a step with fewer configurations repeats its last; a finalist equal to the previous
+    one is left out). Steps are timed on their own kernels, so one profiled run measures every step's finalist i at
+    once. No defaults: a step's time depends on the output of the steps before it, so defaults measured with untuned
+    upstream steps are no fair reference. The validation compares the whole configuration with the defaults."""
+    candidates = {}
     for i in range(finalists):
         picks = {s.name: s.ranked[min(i, len(s.ranked) - 1)][0] for s in steps}
         keys = {n: config_key(c) for n, c in picks.items()}
@@ -242,36 +243,29 @@ def measure_candidates(backend, steps, candidates, header_file, scratch, rounds,
     return samples, rows
 
 
-def choose(steps, samples, confidence):
-    """{step: (chosen configuration or None for the defaults, Comparison of the defaults with the best finalist)}.
-    A step takes its best finalist (by mean) only if it is faster than the defaults with `confidence`; otherwise it
-    keeps its defaults, since the tuned configuration is not shown to be better."""
+def choose(steps, samples):
+    """{step: (configuration of its finalist with the lowest mean, or None (defaults) if not measured,
+    [mean ms of each finalist, lowest first])}."""
     chosen = {}
     for s in steps:
         by_key = {config_key(cfg): cfg for cfg, _, _ in s.ranked}
-        step_samples = samples.get(s.name, {})
-        default = step_samples.get(DEFAULT, [])
-        finalists = {k: v for k, v in step_samples.items() if k != DEFAULT and v}
-        if not default or not finalists:
+        means = {k: float(np.mean(v)) for k, v in samples.get(s.name, {}).items() if v}
+        if not means:
             log.warning(f"{s.name}: not measured (failed runs): keeps its defaults")
-            chosen[s.name] = (None, None)
+            chosen[s.name] = (None, [])
             continue
-        best = min(finalists, key=lambda k: np.mean(finalists[k]))
-        c = compare(default, finalists[best], confidence)
-        chosen[s.name] = (by_key[best] if c.verdict == IMPROVEMENT else None, c)
+        chosen[s.name] = (by_key[min(means, key=means.get)], sorted(means.values()))
     return chosen
 
 
 def format_selection(chosen):
     lines = ["========== SELECTION (busy ms per event of each step) ==========",
-             f"{'step':36s} {'default':>9s} {'best':>9s} {'gain':>7s} {'CI':>17s}  choice"]
-    for name, (cfg, c) in chosen.items():
-        if c is None:
-            lines.append(f"{name:36s} {'not measured':>45s}  defaults")
-            continue
-        ci = f"[{c.improvement_ci_low_pct:+.1f}, {c.improvement_ci_high_pct:+.1f}] %"
-        lines.append(f"{name:36s} {c.mean_default:9.3f} {c.mean_optimized:9.3f} {c.improvement_pct:+6.1f}% {ci:>17s}  "
-                     f"{'tuned' if cfg is not None else 'defaults (' + c.verdict + ')'}")
+             f"{'step':36s} {'best':>9s}  other finalists"]
+    for name, (cfg, means) in chosen.items():
+        if cfg is None:
+            lines.append(f"{name:36s} {'not measured':>12s}  (defaults)")
+        else:
+            lines.append(f"{name:36s} {means[0]:9.3f}  {', '.join(f'{m:.3f}' for m in means[1:])}")
     lines.append("=" * 64)
     return "\n".join(lines)
 
@@ -283,9 +277,8 @@ def write_selection(workdir, rows, chosen):
             writer = csv.DictWriter(f, fieldnames=fields)
             writer.writeheader()
             writer.writerows(rows)
-    summary = {name: {"choice": "tuned" if cfg is not None else "defaults", "config": cfg,
-                      "comparison": {k: (v.item() if hasattr(v, "item") else v) for k, v in asdict(c).items()} if c else None}
-               for name, (cfg, c) in chosen.items()}
+    summary = {name: {"choice": "tuned" if cfg is not None else "defaults", "config": cfg, "finalist_means_ms": means}
+               for name, (cfg, means) in chosen.items()}
     with open(os.path.join(workdir, "selection_summary.yaml"), "w") as f:
         yaml.safe_dump(summary, f, sort_keys=False)
 
@@ -358,13 +351,13 @@ def run_deterministic_check(det_dir, workdir, run_config, param_file, tuned_conf
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Select the best configuration of every step of a tuning by measuring "
-                                     "the finalists against the defaults, write param and header files, and validate "
-                                     "them against the defaults.")
+                                     "its finalists again, write param and header files, and validate them against "
+                                     "the defaults.")
     parser.add_argument("directory", help="Tuning directory")
     parser.add_argument("--finalists", type=int, default=3,
                         help="Best configurations of each step (by mean over their runs in the tuning) measured again "
-                             "against the defaults, in profiled runs; a step keeps its defaults unless its best finalist "
-                             "is faster with --confidence. 0: no selection runs, take each step's best mean (default: 3)")
+                             "in profiled runs; each step takes its fastest. 0 or 1: no selection runs, take each "
+                             "step's best mean (default: 3)")
     parser.add_argument("--selection-rounds", type=int, default=5,
                         help="Measured rounds of the selection, each one profiled run per candidate (default: 5)")
     parser.add_argument("--repeats", type=int, default=5, help="Interleaved measurement rounds per configuration (default: 5)")
@@ -396,8 +389,8 @@ def parse_args(argv=None):
         parser.error("--repeats must be >= 1")
     if args.finalists < 0:
         parser.error("--finalists must be >= 0")
-    if args.selection_rounds < 2:
-        parser.error("--selection-rounds must be >= 2 (a confidence interval needs two samples)")
+    if args.selection_rounds < 1:
+        parser.error("--selection-rounds must be >= 1")
     if args.warmup < 0:
         parser.error("--warmup must be >= 0")
     if args.runs < 1:
@@ -434,25 +427,32 @@ def main(argv=None, backend_factory=BenchmarkBackend):
 
     dumps = {DEFAULT: os.path.join(workdir, "default.par"), OPTIMIZED: os.path.join(workdir, "optimized.par")}
     header_path = os.path.join(workdir, "optimized.h")
+    selection_path = os.path.join(workdir, "selection_summary.yaml")
     try:
         backend = backend_factory(workdir, backend=str(run_config["backend"]), num_runs=args.runs, env=child_env,
                                   ca_dir=ca_dir, gpu=gpu, dataset=run_config["dataset"],
                                   num_events=run_config["nEvents"])
-        if args.finalists and not args.deterministic_only:
-            log.info(f"\n========== SELECTION: defaults and {args.finalists} finalists, {args.warmup} warm-up + "
+        candidates = {} if args.deterministic_only else selection_candidates(steps, args.finalists)
+        if len(candidates) > 1:
+            log.info(f"\n========== SELECTION: {len(candidates)} finalists, {args.warmup} warm-up + "
                      f"{args.selection_rounds} rounds ==========\n")
             scratch = os.path.join(workdir, "work")
             os.makedirs(scratch, exist_ok=True)
-            samples, rows = measure_candidates(backend, steps, selection_candidates(steps, args.finalists), param_file,
-                                               scratch, args.selection_rounds, warmup=args.warmup)
+            samples, rows = measure_candidates(backend, steps, candidates, param_file, scratch, args.selection_rounds,
+                                               warmup=args.warmup)
             if not any(samples.values()):
                 log.error("No run of the selection gave a measurement (see logs/ca.log): nothing selected")
                 return 1
-            chosen = choose(steps, samples, args.confidence)
+            chosen = choose(steps, samples)
             write_selection(workdir, rows, chosen)
             log.info("\n" + format_selection(chosen))
             log.info(f"Samples: {os.path.join(workdir, 'selection_samples.csv')}")
             tuned_config = merged(cfg for cfg, _ in chosen.values() if cfg is not None)
+        elif args.deterministic_only and os.path.isfile(selection_path):
+            # Check what an earlier selection chose (and the timing validation measured), not each step's best mean.
+            with open(selection_path) as f:
+                tuned_config = merged(s["config"] for s in yaml.safe_load(f).values() if s["choice"] == "tuned")
+            log.info(f"Configuration chosen by the earlier selection ({selection_path})")
         else:
             tuned_config = merged(s.ranked[0][0] for s in steps)
 
@@ -462,7 +462,7 @@ def main(argv=None, backend_factory=BenchmarkBackend):
         log.info(f"Parameter file written to: {header_path}")
         log.info(f"Dump written to: {dumps[OPTIMIZED]}")
         if not tuned_config:
-            log.info("No step beats its defaults: the optimized configuration is the default one, nothing to validate.")
+            log.info("No tuned step: the optimized configuration is the default one, nothing to validate.")
             return 0
 
         code = 0

@@ -5,6 +5,8 @@ import json
 import logging
 import math
 import os
+import random
+import warnings
 
 import optuna
 from optuna.distributions import CategoricalDistribution, FloatDistribution, IntDistribution
@@ -19,6 +21,9 @@ MEASURED_ATTR = "measured_ms"    # user attribute of a trial: the step time of i
                                  # all runs of its configuration, see StepTuner.tell)
 OWN_ATTR = "own_ms:"             # + entry: busy time of the entry's kernels in the trial's run
 REST_ATTR = "rest_ms:"           # + entry: busy time of the step's other kernels in the trial's run
+TUNED_ATTR = "tuned_entries"     # user attribute of a trial sampled with unit dropout: the entries TPE sampled (the
+                                 # others kept the values of the best trial, see StepTuner._dropout_sampler)
+DEFAULT_DROPOUT_UNITS = 3
 
 
 def trial_config(params, user_attrs):
@@ -67,11 +72,13 @@ def closest_value(distribution, value):
 
 
 class StepTuner:
-    def __init__(self, name: str, tune_config: dict, backend, output_dir: str, startup: int, storage="sqlite", kernels=None):
+    def __init__(self, name: str, tune_config: dict, backend, output_dir: str, startup: int, storage="sqlite", kernels=None,
+                 dropout_units=DEFAULT_DROPOUT_UNITS):
         """storage: "sqlite" (default) persists the study to <output_dir>/<name>.db;
         None keeps it in memory; any other value is passed to Optuna as a storage URL.
         kernels: {kernel name in the trace: tune-space entry} of the kernels this step sets the launch bounds of
-        (base_header.step_kernels); default: the kernel of each entry."""
+        (base_header.step_kernels); default: the kernel of each entry.
+        dropout_units: entries TPE samples per trial in a step of more entries (see _dropout_sampler); 0: all."""
         self.name = name
         self.config = tune_config
         self.kernels = kernels if kernels is not None else \
@@ -83,7 +90,10 @@ class StepTuner:
         self.output_dir = output_dir
         if storage == "sqlite":
             storage = f"sqlite:///{output_dir}/{name}.db"
-        self.study = optuna.create_study(study_name=name, direction="minimize", sampler=optuna.samplers.TPESampler(n_startup_trials=startup, multivariate=True), storage=storage, load_if_exists=True)
+        self.startup = startup
+        self.dropout_units = dropout_units
+        self.sampler = optuna.samplers.TPESampler(n_startup_trials=startup, multivariate=True)
+        self.study = optuna.create_study(study_name=name, direction="minimize", sampler=self.sampler, storage=storage, load_if_exists=True)
         self._check_tune_space(storage)
         self.measurements = collections.defaultdict(list)   # config_key -> step times of all its runs (see tell)
         for t in self.study.get_trials(deepcopy=False, states=(optuna.trial.TrialState.COMPLETE,)):
@@ -110,11 +120,44 @@ class StepTuner:
                              f"entries: {', '.join(changed)}). Use another --output, or delete the study to start over.")
 
     def ask(self):
+        self.study.sampler, tuned = self._dropout_sampler()
         self.trial  = self.study.ask()
+        if tuned is not None:
+            self.trial.set_user_attr(TUNED_ATTR, tuned)
         self.params = {}
         self.par_params = {}
         self.pruned = False
         self.measured_attrs = {}
+
+    def _dropout_sampler(self):
+        """(sampler, sampled entries or None) for the next trial. Unit dropout (Li et al., IJCAI 2017, Dropout-Copy):
+        after the startup trials, in a step of more than dropout_units entries, TPE samples the parameters of
+        dropout_units random entries and the other entries keep the parameters of the best trial. TPE then models
+        only the sampled parameters (from all trials), so each trial searches a few dimensions while the step stays
+        one study. An entry's block size and min blocks per SM are sampled or kept together, since they interact."""
+        entries = list(self.config)
+        complete = self.study.get_trials(deepcopy=False, states=(optuna.trial.TrialState.COMPLETE,))
+        if not 0 < self.dropout_units < len(entries) or len(complete) < self.startup:
+            return self.sampler, None
+        best = self.study.best_trial
+        rng = random.Random(f"{self.name}:{len(self.study.trials)}")   # reproducible when a run is continued
+        tuned = set(rng.sample(entries, self.dropout_units))
+        fixed = {}
+        for entry in entries:
+            if entry in tuned:
+                continue
+            names = [entry] if entry.startswith("PAR_") else [f"{entry}_block_size", f"{entry}_blocks_per_sm_fraction"]
+            values = {k: best.params[k] for k in names if k in best.params}
+            limit = self.cache_block_size_limit.get(entry)
+            if limit is not None and values.get(f"{entry}_block_size", 0) > limit:
+                tuned.add(entry)   # its best block size no longer compiles: sample it
+                continue
+            fixed.update(values)
+        tuned = sorted(tuned)
+        log.info(f"{self.name}: sampling {', '.join(tuned)}; the other entries as in trial {best.number}")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", optuna.exceptions.ExperimentalWarning)
+            return optuna.samplers.PartialFixedSampler(fixed, self.sampler), tuned
 
     def measure(self):
         """Mean busy time (ms) per event of this step's kernels in the last profiled run (NaN if they did not run).
