@@ -427,7 +427,10 @@ def test_deterministic_only_checks_the_configuration_of_the_earlier_selection(ma
     det = det_build(tmp_path)
     main_be = FakeBackend()
     det_be = DetBackend({"deterministic_default.par": 1, "deterministic_optimized.par": 1})
-    factory = lambda out, ca_dir=None, **kwargs: det_be if ca_dir == str(det) else main_be
+
+    def factory(out, ca_dir=None, **kwargs):
+        return det_be if ca_dir == str(det) else main_be
+
     assert analyze.main([str(workdir), "--deterministic-only", "--deterministic-workdir", str(det)],
                         backend_factory=factory) == 0
     written = [c[1] for c in main_be.calls + det_be.calls if c[0] == "update_param_file"]
