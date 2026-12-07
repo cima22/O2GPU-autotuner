@@ -87,13 +87,27 @@ CFDecodeZSDenseLink:
 ```
 The minimum blocks per SM/CU is always sampled, up to what fits. A `PAR_*` entry is `{type: range, min, max}`, `{type: values, values}` or `{type: block_size_range, min, max_value, step}`. Each study records its tune space, and a continued run stops if a step's space has changed.
 
+To set the search space by hand, write the files in a directory of your own and pass it with `--tune-spaces`:
+```bash
+mkdir my_spaces
+cat > my_spaces/tracklet.yaml <<'EOF'
+TrackletConstructor:
+  block_size: {type: range, min: 1, max_value: 512, step: 1}   # max_value in threads
+ExtrapolationTracking:
+  block_size: {type: values, values: [192, 256]}
+PAR_NEIGHBOURS_FINDER_UNROLL_GLOBAL: {type: values, values: [2, 4, 8]}
+EOF
+o2gpu-tune --tune-spaces my_spaces --dataset tpc_data_dump --output tuning_my_spaces
+```
+Only the listed entries are tuned and timed; the rest keeps its defaults. Put kernels that overlap on the GPU in the same file. To change only a few entries, edit the files written by `o2gpu-steps` instead, which are already grouped.
+
 `do_not_tune.yaml` lists the parameters never changed, with their reasons: `PAR_TPC_MERGER_REBUILD_CONSTRAINED_ROW_MEMORY`, `PAR_AMD_EUS_PER_CU`, `PAR_DEDX_STORAGE_TYPE`, `PAR_MERGER_INTERPOLATION_ERROR_TYPE`. Tune spaces holding one are refused, and the header rewrite refuses to change them.
 
 ### Trial 0
 Before the first trial the tuner benchmarks the base header and adds it to every study as trial 0, so TPE knows the default of every step. `o2gpu-analyze` always measures the defaults again in its validation. Defaults outside the search space are mapped to the closest sampled values; e.g. on AMD, `960, 8` asks for more waves per EU than fit, which `hipcc` ignores, so trial 0 holds no minimum there. Its user attributes keep the exact defaults.
 
 ### Unit dropout
-Large steps have many dimensions (clusterizer 13, tracklet 18), too many for TPE to model jointly from a few hundred trials. After the startup trials, a step of more than `--dropout-units` entries (default 3) samples only that many entries per trial, chosen at random; the others keep the values of the step's best trial so far (Dropout-Copy, Li et al., IJCAI 2017). TPE then models only the sampled parameters, from all trials, while the step stays one study. An entry's block size and minimum blocks per SM are sampled or kept together, since they interact; a `PAR_*` entry counts as one entry. A trial sampled this way records the sampled entries in `tuned_entries`. In a simulation of the 16 h run, full TPE never beat the tracklet defaults by 1 % in half of the seeds, while dropout did in all of them by about trial 75.
+Large steps have many dimensions (clusterizer 13, tracklet 18), too many for TPE to model jointly from a few hundred trials. After the startup trials, a step of more than `--dropout-units` entries (default 3) samples only that many entries per trial, chosen at random; the others keep the values of the step's best trial so far (Dropout-Copy, Li et al., IJCAI 2017). TPE then models only the sampled parameters, from all trials, while the step stays one study. An entry's block size and minimum blocks per SM are sampled or kept together, since they interact; a `PAR_*` entry counts as one entry. A trial sampled this way records the sampled entries in `tuned_entries`. 
 
 ### What a trial records
 Besides its value, each trial has these user attributes in the study:
