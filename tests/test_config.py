@@ -63,6 +63,23 @@ def test_old_run_config_is_refused(tmp_path):
         config.load_run_config(str(tmp_path / "missing"))
 
 
+def test_continued_run_needs_the_same_settings(tmp_path, capsys):
+    recorded = {"workdir": str(tmp_path), "dataset": "ds", "nEvents": 3, "gpu": 1}
+    config.check_continued_run(str(tmp_path), **recorded)                      # new output
+    (tmp_path / "run_config.yaml").write_text(yaml.safe_dump(recorded))
+    config.check_continued_run(str(tmp_path), **{**recorded, "gpu": 0})        # no study yet
+    (tmp_path / "tracklet.db").write_text("")
+    config.check_continued_run(str(tmp_path), **recorded)
+    for key, value in (("workdir", "/other"), ("dataset", "other"), ("nEvents", None), ("gpu", 0)):
+        with pytest.raises(ValueError, match=f"{key}: {recorded[key]} before, {value} now"):
+            config.check_continued_run(str(tmp_path), **{**recorded, key: value})
+    # o2gpu-tune refuses before it changes the recorded settings
+    assert tune.main(["--workdir", str(tmp_path), "--env-setup", "none", "--output", str(tmp_path), "--dataset", "ds",
+                      "--nEvents", "3", "--gpu", "0"]) == 1
+    assert "gpu: 1 before, 0 now" in capsys.readouterr().out
+    assert yaml.safe_load((tmp_path / "run_config.yaml").read_text()) == recorded
+
+
 def test_tune_rejects_invalid_gpu(capsys):
     assert tune.main(["--gpu", "x", "--env-setup", "none"]) == 1
     assert "Invalid GPU index" in capsys.readouterr().out

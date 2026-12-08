@@ -42,6 +42,16 @@ for g in 0 1 2 3; do
 done
 ```
 
+### Continuing a run
+To tune longer, run `o2gpu-tune` again with the same `--output` and settings. The time budget (or `--trials`) is added to what was already done:
+```bash
+o2gpu-tune --dataset tpc_data_dump --output tuning_result_dir --time-budget 10h
+o2gpu-tune --dataset tpc_data_dump --output tuning_result_dir --time-budget 10h   # 10 more hours
+```
+The studies, the steps and the baseline are reused, so TPE learns from all earlier trials; these also count as startup trials. TPE can still propose a configuration again: its runs are then averaged.
+
+The tuner stops if `--workdir`, `--dataset`, `--nEvents`, `--gpu` or a tune space differs from the earlier run, since the times would not be comparable. It does not notice a rebuilt `ca` or another node: use a new `--output` for those.
+
 ### Environment for `ca`
 **By default there is nothing to set up**: run the tuner from a plain shell, and it loads the environment `ca` needs by itself.
 

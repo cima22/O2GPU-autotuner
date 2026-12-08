@@ -166,3 +166,17 @@ def load_run_config(directory):
     if missing:
         raise ValueError(f"{path} lacks {', '.join(missing)}: it was written by an older o2gpu-tune.")
     return values
+
+
+def check_continued_run(output_dir, **settings):
+    """Refuse to continue the studies in `output_dir` with other `settings` (RunConfig fields) than those recorded in its
+    run_config.yaml: their times would not be comparable. Raises ValueError."""
+    path = os.path.join(output_dir, RUN_CONFIG)
+    if not os.path.exists(path) or not any(f.endswith(".db") for f in os.listdir(output_dir)):
+        return
+    with open(path) as f:
+        recorded = yaml.safe_load(f) or {}
+    changed = [f"{k}: {recorded[k]} before, {v} now" for k, v in settings.items() if k in recorded and recorded[k] != v]
+    if changed:
+        raise ValueError(f"{output_dir} holds studies tuned with other settings ({'; '.join(changed)}). Continue it with "
+                         "the same settings, or use a new --output.")

@@ -140,6 +140,9 @@ def main(argv=None):
             raise ValueError("--step-threshold is a fraction in [0, 1)")
         if args.dropout_units < 0:
             raise ValueError("--dropout-units must be >= 0")
+        # before prepare_run, which rewrites the base header in the output
+        config.check_continued_run(output_dir, workdir=config.workdir(args.workdir), dataset=config.dataset(args.dataset),
+                                   nEvents=args.nEvents, gpu=config.gpu(args.gpu))
         backend, parameter_file, env_setup = prepare_run(args, output_dir)
         with open(parameter_file, errors="replace") as f:
             header_text = f.read()
