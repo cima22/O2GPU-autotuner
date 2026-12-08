@@ -21,6 +21,9 @@ log = logging.getLogger(__name__)
 # GPU memory ca allocates (--memSize). It must fit in the GPU's memory.
 GPU_MEMORY = 13_000_000_000
 STARTUP_S = 120   # allowance for ca's start-up in the stall timeout of a profiled run
+# Fixed name of the RTC cache file: ca's hash in the name includes uninitialized padding bytes, so the benchmark may not
+# find the file of the compile step. It also disables ca's validity checks: only load what rtc() just compiled.
+IGNORE_CACHE_VALID = ["--RTCTECHignoreCacheValid", "1"]
 
 
 def detect_failing_kernels_amd(log_text):
@@ -173,9 +176,14 @@ class BenchmarkBackend:
         Raises RuntimeError / TimeoutError if compilation fails. rtc_log holds only this attempt's output, so the failing
         kernels can be read from it (detect_failing_kernels); every attempt is also appended to rtc_history.log."""
         history = os.path.join(self.log_dir, "rtc_history.log")
-        command = self._ca("--noEvents", "--RTCenable", "1", "--RTCTECHrunTest", "2",
-                           "--RTCTECHloadLaunchBoundsFromFile", dump or self.param_dump,
-                           *self._rtc_cache_options(cache_dir))
+        # IGNORE_CACHE_VALID: the benchmark loads whatever is in the cache, so it must hold only this configuration
+        cache_dir = cache_dir or self.rtc_cache_dir
+        shutil.rmtree(cache_dir, ignore_errors=True)
+        os.makedirs(cache_dir)
+        # With the dataset, whose settings are compiled in (with --noEvents, ca disables dE/dx). No event is read:
+        # runTest 2 exits after compiling.
+        command = self._dataset_command(dump or self.param_dump, *IGNORE_CACHE_VALID, "--RTCTECHrunTest", "2",
+                                        cache_dir=cache_dir)
         with open(history, "a") as f:
             f.write(f"\n===== RTC {datetime.now().isoformat(sep=' ', timespec='seconds')}: {' '.join(command)}\n")
         run_and_log(command, history, run_log_path=self.rtc_log, timeout=120, env=self.env, cwd=self.ca_dir)
@@ -199,8 +207,8 @@ class BenchmarkBackend:
         in `cache_dir` (default: this run's; a cache holds one compiled configuration, so give each dump its own when
         alternating between them). The kernel trace is in trace_file; the GPU's clocks, temperature and power during
         the run in last_run and gpu_samples.csv."""
-        command = [self.profiler, *self.profiler_options, *self._dataset_command(dump or self.param_dump,
-                                                                                 cache_dir=cache_dir)]
+        command = [self.profiler, *self.profiler_options,
+                   *self._dataset_command(dump or self.param_dump, *IGNORE_CACHE_VALID, cache_dir=cache_dir)]
         # stall check: start-up (loading the RTC cache, preloading the events) + a budget per event or run
         timeout = STARTUP_S + 60 * (self.num_events if self.num_events and self.num_events > 0 else self.num_runs)
         self._views = None
