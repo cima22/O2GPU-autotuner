@@ -14,7 +14,7 @@ import yaml
 from optuna.study import get_all_study_summaries
 from scipy import stats as sps
 
-from O2GPU_autotuner import base_header, config, deterministic, environment, o2_checks, spaces, traces
+from O2GPU_autotuner import base_header, config, deterministic, environment, o2_checks, params_csv, spaces, traces
 from O2GPU_autotuner.backend import BenchmarkBackend
 from O2GPU_autotuner.step_tuner import BASELINE_ATTR, TUNE_SPACE_ATTR, config_key, measured_value, trial_config
 
@@ -283,6 +283,24 @@ def write_selection(workdir, rows, chosen):
         yaml.safe_dump(summary, f, sort_keys=False)
 
 
+def write_params_csv(workdir, ca_dir, vendor, header_text, tuned_config, steps):
+    """Write the selected parameters in the layout of O2's GPUParameters.csv (params_csv); a warning if not possible."""
+    try:
+        o2_dir = environment.find_o2_dir(ca_dir)
+        if o2_dir is None:
+            raise ValueError(f"O2 checkout unknown (no src link in {ca_dir})")
+        paths, missing = params_csv.write(workdir, os.path.join(o2_dir, base_header.CSV_IN_O2),
+                                          params_csv.architecture(ca_dir, vendor), header_text, tuned_config,
+                                          [cfg for s in steps for cfg, _, _ in s.ranked])
+    except (OSError, ValueError) as e:
+        log.warning(f"{params_csv.REPORT_NAME} and {params_csv.COPY_NAME} not written: {e}")
+        return
+    log.info(f"Parameter report written to: {paths[0]}")
+    log.info(f"GPUParameters.csv with the tuned column written to: {paths[1]}")
+    if missing:
+        log.warning(f"Tuned parameters without a row in O2's GPUParameters.csv, left out: {', '.join(missing)}")
+
+
 def measurement_order(repeats):
     """ABBA ordering: alternate which configuration runs first in each round, so that
     linear drift (thermals, clocks, other load) affects both configurations equally."""
@@ -461,6 +479,7 @@ def main(argv=None, backend_factory=BenchmarkBackend):
         backend.update_param_file(tuned_config, param_file, modified_header_path=header_path, dump_path=dumps[OPTIMIZED])
         log.info(f"Parameter file written to: {header_path}")
         log.info(f"Dump written to: {dumps[OPTIMIZED]}")
+        write_params_csv(workdir, ca_dir, str(run_config["backend"]), header_text, tuned_config, steps)
         if not tuned_config:
             log.info("No tuned step: the optimized configuration is the default one, nothing to validate.")
             return 0

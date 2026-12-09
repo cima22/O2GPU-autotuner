@@ -264,11 +264,11 @@ def test_missing_profiler_is_reported(tmp_path, monkeypatch, capsys):
     assert "[WARN] nsys not found" in capsys.readouterr().out
 
 
-# ---------------------------------------------------------------- automatic setup (CMake cache)
+# ---------------------------------------------------------------- automatic setup (src link)
 
 def make_alice_tree(root, with_sw=True, with_prepare=True):
-    """Fake aliBuild layout: <root>/O2 (sources with prepare.sh), <root>/sw, and a standalone build
-    in <root>/standalone (ca installed there, CMake build in standalone/build)."""
+    """Fake aliBuild layout: <root>/O2 (sources with prepare.sh), <root>/sw, and a standalone install
+    in <root>/standalone (ca and the src link to O2)."""
     o2 = root / "O2"
     standalone_src = o2 / "GPU" / "GPUTracking" / "Standalone"
     (standalone_src / "cmake").mkdir(parents=True)
@@ -281,55 +281,29 @@ def make_alice_tree(root, with_sw=True, with_prepare=True):
         init.mkdir(parents=True)
         (init / "init.sh").write_text('export O2GPU_TEST_ROOTSYS="$PWD/sw/arch/ROOT"\nexport PYTHONHOME=/alice/python\n')
     workdir = root / "standalone"
-    (workdir / "build").mkdir(parents=True)
+    workdir.mkdir()
     executable(workdir / "ca")
+    os.symlink(f"{standalone_src}/../../../", workdir / "src")   # as written by the install
     return o2, standalone_src, workdir
 
 
-def write_cache(path, source_dir, key="GPUTrackingStandalone_SOURCE_DIR:STATIC"):
-    path.write_text(
-        "# This is the CMakeCache file.\n"
-        "//Value Computed by CMake\n"
-        "CMAKE_PROJECT_NAME:STATIC=GPUTrackingStandalone\n"
-        f"{key}={source_dir}\n"
-        "CMAKE_INSTALL_PREFIX:PATH=/somewhere\n"
-    )
+def test_find_o2_dir_from_src_link(tmp_path):
+    o2, _, workdir = make_alice_tree(tmp_path)
+    assert environment.find_o2_dir(str(workdir)) == str(o2)
 
 
-def test_find_o2_dir_in_build_subdir(tmp_path):
-    o2, src, workdir = make_alice_tree(tmp_path)
-    write_cache(workdir / "build" / "CMakeCache.txt", src)
-    assert environment.find_o2_dir_from_build(str(workdir)) == (str(o2), str(workdir / "build" / "CMakeCache.txt"))
+def test_find_o2_dir_keeps_a_linked_checkout(tmp_path):
+    # <root>/O2 may be a link itself: sw/ is next to the link, not next to its target.
+    o2, _, workdir = make_alice_tree(tmp_path)
+    (tmp_path / "elsewhere").mkdir()
+    o2.rename(tmp_path / "elsewhere" / "O2")
+    o2.symlink_to(tmp_path / "elsewhere" / "O2")
+    assert environment.find_o2_dir(str(workdir)) == str(o2)
 
 
-def test_find_o2_dir_in_workdir(tmp_path):
-    o2, src, workdir = make_alice_tree(tmp_path)
-    write_cache(workdir / "CMakeCache.txt", src)
-    assert environment.find_o2_dir_from_build(str(workdir))[0] == str(o2)
-
-
-def test_find_o2_dir_prefers_build_subdir(tmp_path):
-    o2, src, workdir = make_alice_tree(tmp_path)
-    write_cache(workdir / "build" / "CMakeCache.txt", src)
-    write_cache(workdir / "CMakeCache.txt", "/elsewhere/O2/GPU/GPUTracking/Standalone")
-    assert environment.find_o2_dir_from_build(str(workdir))[0] == str(o2)
-
-
-def test_find_o2_dir_falls_back_to_cmake_home_directory(tmp_path):
-    o2, src, workdir = make_alice_tree(tmp_path)
-    write_cache(workdir / "build" / "CMakeCache.txt", src, key="CMAKE_HOME_DIRECTORY:INTERNAL")
-    assert environment.find_o2_dir_from_build(str(workdir))[0] == str(o2)
-
-
-def test_find_o2_dir_ignores_unrelated_cmake_projects(tmp_path):
-    _, _, workdir = make_alice_tree(tmp_path)
-    write_cache(workdir / "build" / "CMakeCache.txt", "/some/other/project", key="CMAKE_HOME_DIRECTORY:INTERNAL")
-    assert environment.find_o2_dir_from_build(str(workdir)) == (None, None)
-
-
-def test_find_o2_dir_without_cache(tmp_path):
-    assert environment.find_o2_dir_from_build(str(tmp_path)) == (None, None)
-    assert environment.find_o2_dir_from_build(None) == (None, None)
+def test_find_o2_dir_without_link(tmp_path):
+    assert environment.find_o2_dir(str(tmp_path)) is None
+    assert environment.find_o2_dir(None) is None
 
 
 def test_setup_from_o2_dir_sources_from_parent_with_sw(tmp_path):
@@ -362,23 +336,20 @@ def test_setup_from_o2_dir_missing_sw(tmp_path):
 
 def test_resolve_explicit_wins(tmp_path, monkeypatch):
     o2, src, workdir = make_alice_tree(tmp_path)
-    write_cache(workdir / "build" / "CMakeCache.txt", src)
     monkeypatch.setenv("TUNER_ENV_SETUP", "from-env-var")
     assert environment.resolve_setup("from-cli", str(workdir))[0] == "from-cli"
     assert environment.resolve_setup(None, str(workdir))[0] == "from-env-var"   # e.g. prepare.sh + ROCm's init.sh
 
 
-def test_resolve_derives_from_cmake_cache(tmp_path):
+def test_resolve_derives_from_src_link(tmp_path):
     o2, src, workdir = make_alice_tree(tmp_path)
-    write_cache(workdir / "build" / "CMakeCache.txt", src)
     setup, origin = environment.resolve_setup(None, str(workdir))
     assert setup == environment.setup_from_o2_dir(str(o2))
-    assert "CMakeCache.txt" in origin
+    assert origin == f"derived from {workdir}/src"
 
 
 def test_resolve_unusable_derivation_warns_and_inherits(tmp_path, capsys):
     o2, src, workdir = make_alice_tree(tmp_path, with_sw=False)
-    write_cache(workdir / "build" / "CMakeCache.txt", src)
     assert environment.resolve_setup(None, str(workdir))[0] is None
     assert "[WARN] Could not derive" in capsys.readouterr().out
 
@@ -391,13 +362,11 @@ def test_resolve_nothing_found_inherits(tmp_path):
 @pytest.mark.parametrize("value", ["none", "NONE", " None "])
 def test_resolve_none_disables_even_if_derivable(tmp_path, value):
     o2, src, workdir = make_alice_tree(tmp_path)
-    write_cache(workdir / "build" / "CMakeCache.txt", src)
     assert environment.resolve_setup(value, str(workdir))[0] is None
 
 
 def test_resolve_and_load_end_to_end(tmp_path, capsys):
     o2, src, workdir = make_alice_tree(tmp_path)
-    write_cache(workdir / "build" / "CMakeCache.txt", src)
     env, setup = environment.resolve_and_load(None, str(workdir))
     assert env["O2GPU_TEST_ROOTSYS"] == str(tmp_path / "sw" / "arch" / "ROOT")
     assert setup == environment.setup_from_o2_dir(str(o2))
@@ -407,7 +376,6 @@ def test_resolve_and_load_end_to_end(tmp_path, capsys):
 def test_resolve_and_load_failure_explains_override(tmp_path):
     o2, src, workdir = make_alice_tree(tmp_path)
     (src / "cmake" / "prepare.sh").write_text('echo "Error obtaining aliBuild architecture" >&2\nreturn 1\n')
-    write_cache(workdir / "build" / "CMakeCache.txt", src)
     with pytest.raises(RuntimeError, match=r"aliBuild architecture[\s\S]*--env-setup none"):
         environment.resolve_and_load(None, str(workdir))
 

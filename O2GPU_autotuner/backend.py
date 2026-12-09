@@ -326,8 +326,8 @@ def add_run_options(parser):
     parser.add_argument("--env-setup", default=None,
                         help="Shell snippet preparing the environment for ca/root/profilers, e.g. "
                              "'cd ~/alice && source O2/GPU/GPUTracking/Standalone/cmake/prepare.sh', or 'none'. "
-                             f"Default: ${environment.ENV_VAR}, else prepare.sh of the O2 checkout recorded in the CMake "
-                             "cache of the build in the workdir, else the current environment.")
+                             f"Default: ${environment.ENV_VAR}, else prepare.sh of the O2 checkout that the src "
+                             "link in the workdir points to, else the current environment.")
 
 
 def prepare_run(args, output_dir):

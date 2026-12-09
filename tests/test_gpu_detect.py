@@ -2,8 +2,8 @@
 
     python3 -m pytest -m gpu -s tests/test_gpu_detect.py
 
-`-s` shows the report. Uses the same environment as o2gpu-tune: TUNER_ENV_SETUP, else prepare.sh of the O2 checkout in the CMake cache of
-the build in TUNER_WORKDIR (with o2gpu-tune's default when unset). TUNER_GPU selects the GPU. Run it from a clean shell,
+`-s` shows the report. Uses the same environment as o2gpu-tune: TUNER_ENV_SETUP, else prepare.sh of the O2 checkout linked as
+`src` in TUNER_WORKDIR (with o2gpu-tune's default when unset). TUNER_GPU selects the GPU. Run it from a clean shell,
 without sourcing prepare.sh.
 Takes well under a minute (a few small hipcc/nvcc compilations).
 """

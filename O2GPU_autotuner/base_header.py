@@ -335,7 +335,7 @@ def generate_base_header(backend, output_dir, o2_dir):
     if not csv_path or not os.path.isfile(csv_path):
         raise ValueError(f"GPUParameters.csv of the O2 checkout not found ({csv_path or 'O2 checkout unknown'}). It is "
                          "needed to restore the links between parameters (e.g. the StreamCompaction kernels follow "
-                         f"PAR_CF_SCAN_WORKGROUP_SIZE). It is found from the CMake cache of the build; else pass --parameter-file.")
+                         f"PAR_CF_SCAN_WORKGROUP_SIZE). It is found from the src link in the workdir; else pass --parameter-file.")
     links = merge_links(csv_links(csv_path), load_groups())
     text, link_notes = build_header(defines, links)
     for note in notes + link_notes:

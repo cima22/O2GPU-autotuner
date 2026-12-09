@@ -55,7 +55,7 @@ The tuner stops if `--workdir`, `--dataset`, `--nEvents`, `--gpu` or a tune spac
 ### Environment for `ca`
 **By default there is nothing to set up**: run the tuner from a plain shell, and it loads the environment `ca` needs by itself.
 
-`ca`, `root`, the profilers and `hipcc`/`nvcc` need the environment of O2's `GPU/GPUTracking/Standalone/cmake/prepare.sh`. The tuner reads the O2 checkout from the CMake cache of the build (`<workdir>/build/CMakeCache.txt`), sources its `prepare.sh` once in a separate shell (from the parent directory of the checkout, which holds `sw/`), and passes the resulting environment to every program it starts. The same checkout provides `GPUParameters.csv` and the code checked for [O2 bugs](#o2-bugs). The tuner prints which setup it used, `o2gpu-tune` saves it in `run_config.yaml`, and `o2gpu-analyze` reuses it.
+`ca`, `root`, the profilers and `hipcc`/`nvcc` need the environment of O2's `GPU/GPUTracking/Standalone/cmake/prepare.sh`. The tuner finds the O2 checkout from the `src` link that the standalone install creates in `<workdir>`, sources its `prepare.sh` once in a separate shell (from the parent directory of the checkout, which holds `sw/`), and passes the resulting environment to every program it starts. The same checkout provides `GPUParameters.csv` and the code checked for [O2 bugs](#o2-bugs). The tuner prints which setup it used, `o2gpu-tune` saves it in `run_config.yaml`, and `o2gpu-analyze` reuses it.
 
 **Do not source `prepare.sh` in the shell running the tuner**: it sets `PYTHONHOME`/`PYTHONPATH` for ALICE's Python, which breaks any other Python, including this tool. To run `ca` by hand, use a subshell: `( cd ~/alice && source O2/GPU/GPUTracking/Standalone/cmake/prepare.sh && cd - && ./ca ... )`.
 
@@ -63,7 +63,7 @@ Only when `prepare.sh` does not load everything `ca` needs, give the setup comma
 ```bash
 export TUNER_ENV_SETUP='cd ~/alice && source O2/GPU/GPUTracking/Standalone/cmake/prepare.sh && source sw/slc10_x86-64/ROCm/latest/etc/profile.d/init.sh'
 ```
-`--env-setup none` uses the current environment as is. Without a CMake cache, the tuner also uses the current environment.
+`--env-setup none` uses the current environment as is. Without the `src` link, the tuner also uses the current environment.
 
 ## How a tuning works
 ### Base header
@@ -135,6 +135,21 @@ Besides its value, each trial has these user attributes in the study:
 
 ## Analyzing
 `o2gpu-analyze <output>` selects the best configuration of every step, writes it as `optimized.h` and the dumps `optimized.par` / `default.par`, then validates it against the defaults with the dataset, events, build and GPU of the tuning (`run_config.yaml`; `--workdir`, `--gpu`, `--env-setup` override them).
+
+### Applying the result to O2
+`o2gpu-analyze` also writes the selected values in the layout of O2's `GPUParameters.csv`, for the architecture of the build (e.g. `VEGA`, read from its GPU library):
+- `GPUParameters.csv`: a copy of the file of the O2 checkout with the tuned rows of that architecture's column replaced. Copy it over O2's file and check `git diff`; if O2's file changed since the analysis, paste the column of the report instead.
+- `optimized_params.csv`: a report with the same rows, so that its second column can be pasted over the architecture's column. The others:
+
+| Column | Content |
+|---|---|
+| `default` | `ca`'s default, empty if the parameter is not in the build |
+| `changed` | whether the selected value differs from `ca`'s default |
+| `status` | `tuned`, `linked` (follows a tuned parameter), `not tuned`, `do not tune` (`do_not_tune.yaml`) or `not in build` |
+| `explored_values` | block sizes (or `PAR` values) of the finished trials: `2\|4\|8`, or `64..1024` for more than 5 |
+| `explored_min_blocks` | the same for the minimum blocks per SM/CU |
+
+Rows that are not tuned keep their cell of O2's file; an empty one means O2's `default` column. Without the `src` link to O2 or a known architecture, both files are skipped with a warning.
 
 ### Selection
 The best trial of a study is the luckiest of many noisy runs, so it is measured again instead of trusted:

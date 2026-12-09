@@ -4,7 +4,7 @@
     TUNER_WORKDIR=<dir>             directory containing the `ca` executable
     TUNER_PARAMETER_FILE=<header>   optional, default: generated from the defaults of ca
 
-The environment of ca/root is derived from the CMake cache of the build, as in o2gpu-tune (run pytest from a clean
+The environment of ca/root is derived from the `src` link in TUNER_WORKDIR, as in o2gpu-tune (run pytest from a clean
 shell, without sourcing prepare.sh).
 
 Runs a 2-trial tuning on 1 event, selects with 1 finalist in 2 rounds and validates with 2 interleaved rounds.

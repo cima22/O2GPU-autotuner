@@ -22,9 +22,6 @@ DISABLED = "none"   # --env-setup none: do not load anything, inherit the curren
 
 # Path of the standalone environment script inside an O2 checkout.
 PREPARE_SCRIPT = os.path.join("GPU", "GPUTracking", "Standalone", "cmake", "prepare.sh")
-# CMake cache entries of the standalone build that point to <O2>/GPU/GPUTracking/Standalone.
-_CMAKE_SOURCE_KEYS = ("GPUTrackingStandalone_SOURCE_DIR", "CMAKE_HOME_DIRECTORY")
-_STANDALONE_SUFFIX = os.path.join("GPU", "GPUTracking", "Standalone")
 
 _MARKER = "__O2GPU_AUTOTUNER_ENV__"
 
@@ -77,31 +74,13 @@ def load_env(setup):
 
 # --------------------------------------------------------------------------- finding prepare.sh
 
-def find_o2_dir_from_build(workdir):
-    """O2 checkout used to build the standalone `ca` in `workdir`, read from the CMake cache of the
-    build (`<workdir>/build/CMakeCache.txt`, the usual layout, or `<workdir>/CMakeCache.txt`).
-    Returns (o2_dir, cache_path), or (None, None) if it cannot be determined."""
-    if not workdir:
-        return None, None
-    for cache in (os.path.join(workdir, "build", "CMakeCache.txt"), os.path.join(workdir, "CMakeCache.txt")):
-        if not os.path.isfile(cache):
-            continue
-        entries = {}
-        with open(cache, errors="replace") as f:
-            for line in f:
-                key, sep, value = line.partition("=")
-                if sep:
-                    entries[key.split(":", 1)[0].strip()] = value.strip()
-        for key in _CMAKE_SOURCE_KEYS:
-            source = os.path.normpath(entries.get(key, ""))
-            if entries.get(key) and source.endswith(_STANDALONE_SUFFIX):
-                return os.path.normpath(os.path.join(source, "..", "..", "..")), cache
-    return None, None
-
-
 def find_o2_dir(workdir):
-    """The O2 checkout recorded in the CMake cache of the build in `workdir`, else None."""
-    return find_o2_dir_from_build(workdir)[0]
+    """O2 checkout of the standalone `ca` in `workdir`: the target of the `src` link made by its install, else None.
+    Only this link is resolved: `sw/` is next to the checkout as the build saw it, even if that is a link too."""
+    link = os.path.join(workdir, "src") if workdir else ""
+    if not os.path.islink(link):
+        return None
+    return os.path.normpath(os.path.join(workdir, os.readlink(link)))
 
 
 def setup_from_o2_dir(o2_dir):
@@ -123,7 +102,7 @@ def resolve_setup(explicit=None, workdir=None):
     """Decide which setup command to use. Returns (setup or None, origin description).
 
     1. `explicit` (--env-setup), else $TUNER_ENV_SETUP; the value "none" disables loading.
-    2. prepare.sh of the O2 checkout recorded in the CMake cache of the standalone build in `workdir`; if the
+    2. prepare.sh of the O2 checkout that `<workdir>/src` links to; if the
        derived paths are unusable, a warning is printed and nothing is loaded.
     3. None: child processes inherit the current environment.
     """
@@ -132,13 +111,13 @@ def resolve_setup(explicit=None, workdir=None):
         if explicit.strip().lower() == DISABLED:
             return None, "disabled (--env-setup none), using the current environment"
         return explicit, f"--env-setup / ${ENV_VAR}"
-    o2_dir, cache = find_o2_dir_from_build(workdir)
+    o2_dir = find_o2_dir(workdir)
     if o2_dir:
         try:
-            return setup_from_o2_dir(o2_dir), f"derived from {cache}"
+            return setup_from_o2_dir(o2_dir), f"derived from {workdir}/src"
         except RuntimeError as e:
-            log.warning(f"Could not derive the environment setup from {cache}: {e}")
-    return None, f"no setup found (--env-setup, or CMakeCache.txt in the build directory {workdir}), using the current environment"
+            log.warning(f"Could not derive the environment setup from {workdir}/src: {e}")
+    return None, f"no setup found (--env-setup, or the src link to O2 in {workdir}), using the current environment"
 
 
 def resolve_and_load(explicit=None, workdir=None):
