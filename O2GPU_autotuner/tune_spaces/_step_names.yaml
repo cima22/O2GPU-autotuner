@@ -4,3 +4,4 @@
 # (e.g. GMMergerHitWeights), others <first unit>_plus<N>.
 clusterizer: CFClusterizer
 tracklet: TrackletConstructor
+mergerTrackFit: GMMergerTrackFit_def

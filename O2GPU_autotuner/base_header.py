@@ -274,7 +274,7 @@ def rewrite_header(text, kernels_config):
     """
     forbidden = sorted(set(kernels_config) & set(spaces.do_not_tune()))
     if forbidden:
-        raise ValueError(f"Refusing to change {', '.join(forbidden)}: listed in {spaces.DO_NOT_TUNE_FILE}")
+        raise ValueError(f"Refusing to change {', '.join(forbidden)}: do_not_tune in {spaces.PARS_FILE}")
     macro_updates = {}
     kernel_updates = {}
     for key, value in kernels_config.items():

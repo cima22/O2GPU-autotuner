@@ -202,17 +202,17 @@ def fake_compiler(tmp_path, name, program_output, fail=False):
 
 
 def test_device_query_compiles_and_parses(tmp_path):
-    env = fake_compiler(tmp_path, "hipcc", "64 2560 1024 32 0 99 0")
+    env = fake_compiler(tmp_path, "hipcc", "64 2560 1024 32 65536 0 99 0")
     props = gpu.device_query("amd", env, device=3)
     assert props == {"warp_size": 64, "max_threads_per_sm": 2560, "max_threads_per_block": 1024, "max_blocks_per_sm": 32,
-                     "pci_domain": 0, "pci_bus": 99, "pci_device": 0}
+                     "max_shared_per_block": 65536, "pci_domain": 0, "pci_bus": 99, "pci_device": 0}
     source = (tmp_path / "source").read_text()
     assert "hipGetDeviceProperties(&p, 3)" in source   # the selected GPU, not always device 0
 
 
 def test_device_query_builds_in_a_private_directory(tmp_path):
     # Regression: the query programs were written to fixed /tmp paths shared by every run and user on the node.
-    env = fake_compiler(tmp_path, "nvcc", "32 2048 1024 32 0 1 0")
+    env = fake_compiler(tmp_path, "nvcc", "32 2048 1024 32 49152 0 1 0")
     tools = tmp_path / "bin"
     (tools / "nvcc").write_text((tools / "nvcc").read_text().replace('cp "$1"', 'echo "$1" > "' + str(tmp_path) + '/where"; cp "$1"'))
     assert gpu.device_query("nvidia", env)["warp_size"] == 32
@@ -236,10 +236,12 @@ def test_device_query_without_compiler(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("vendor, output, expected", [
-    ("amd", "64 2560 1024 32 0 99 0",
-     (64, {"max_threads_per_sm": 2560, "max_threads_per_block": 1024, "max_blocks_per_sm": 24}, "0000:63:00.0")),
-    ("nvidia", "32 2048 1024 32 1 59 2",
-     (32, {"max_threads_per_sm": 2048, "max_threads_per_block": 1024, "max_blocks_per_sm": 32}, "0001:3b:02.0")),
+    ("amd", "64 2560 1024 32 65536 0 99 0",
+     (64, {"max_threads_per_sm": 2560, "max_threads_per_block": 1024, "max_blocks_per_sm": 24,
+            "max_shared_per_block": 65536}, "0000:63:00.0")),
+    ("nvidia", "32 2048 1024 32 49152 1 59 2",
+     (32, {"max_threads_per_sm": 2048, "max_threads_per_block": 1024, "max_blocks_per_sm": 32,
+           "max_shared_per_block": 49152}, "0001:3b:02.0")),
 ])
 def test_device_limits(tmp_path, vendor, output, expected):
     env = fake_compiler(tmp_path, "hipcc" if vendor == "amd" else "nvcc", output)
@@ -249,7 +251,7 @@ def test_device_limits(tmp_path, vendor, output, expected):
 def test_device_limits_defaults(tmp_path):
     env = fake_compiler(tmp_path, "hipcc", "", fail=True)
     warp, limits, pci = gpu.device_limits("amd", env)
-    assert warp == 64 and limits == {"max_threads_per_sm": 2048, "max_threads_per_block": 1024, "max_blocks_per_sm": 24}
+    assert warp == 64 and limits == {**gpu.DEFAULT_LIMITS, "max_blocks_per_sm": 24}
     assert pci is None
 
 

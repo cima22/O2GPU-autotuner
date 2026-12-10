@@ -166,7 +166,7 @@ def test_two_anchors_in_one_step_are_reported():
 
 def test_par_is_added_to_the_step_of_its_kernel():
     result = sf.find_steps(events_of([("A", 0, 10), ("B", 5, 15), ("D", 20, 20.01)]),
-                           par_units={"PAR_P": "B", "PAR_Q": "D", "PAR_R": "Missing"})
+                           par_units={"PAR_P": ["B"], "PAR_Q": ["D"], "PAR_R": ["Missing"]})
     by_unit = {u: s for s in result.steps for u in s.units}
     assert by_unit["A"].pars == ["PAR_P"] and by_unit["D"].pars == []
     assert any("PAR_Q" in n and "dropped" in n for n in result.notes)
@@ -174,11 +174,12 @@ def test_par_is_added_to_the_step_of_its_kernel():
 
 
 
-def test_forbidden_par_is_not_attached():
-    result = sf.find_steps(events_of([("A", 0, 10), ("B", 5, 15)]), par_units={"PAR_P": "B"},
-                           forbidden={"PAR_P": "why"})
-    assert all(s.pars == [] for s in result.steps)
-    assert any("PAR_P" in n and "must not be tuned" in n for n in result.notes)
+def test_par_of_several_kernels_joins_their_steps():
+    # A, C and D never overlap: three steps, unless a PAR changes the code of more than one of them.
+    events = events_of([("A", 0, 10), ("C", 20, 30), ("D", 40, 50)])
+    result = sf.find_steps(events, par_units={"PAR_P": ["A", "C", "Missing"]})
+    assert sorted(sorted(s.units) for s in result.steps) == [["A", "C"], ["D"]]
+    assert next(s for s in result.steps if "A" in s.units).pars == ["PAR_P"]
 
 
 def test_forbidden_unit_is_left_out_of_the_space_and_an_empty_step_is_not_written(tmp_path):
@@ -221,7 +222,7 @@ def test_bundled_templates_cover_the_tuned_entries():
     templates, notes = sf.load_templates(config.DEFAULT_TUNE_SPACE_DIR)
     assert notes == []
     assert templates["CFDecodeZSDenseLink"]["block_size"]["type"] == "single"   # requires one warp: kept fixed
-    assert "PAR_NEIGHBOURS_FINDER_UNROLL_GLOBAL" in templates
+    assert not any(entry.startswith("PAR_") for entry in templates)   # PAR spaces come from pars.yaml
 
 
 def write(tmp_path, result, previous=None, templates=TEMPLATES):

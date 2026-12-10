@@ -37,7 +37,6 @@ from O2GPU_autotuner.backend import add_run_options, prepare_run
 log = logging.getLogger("O2GPU_autotuner.step_finder")   # not __name__: "__main__" under python -m, outside the tuner's logger
 
 NAMES_FILE = "_step_names.yaml"      # {step name: anchor unit}
-PAR_FILE = "_par_kernels.yaml"       # {PAR_X: unit whose step tunes it}
 REPORT_FILE = "_steps.yaml"          # written next to the generated tune spaces
 DEFAULT_ENTRY = {"block_size": {"type": "range", "min": 1, "max_value": "max_block_size", "step": 1}}
 DEFAULT_THRESHOLD = 0.01
@@ -121,7 +120,7 @@ class Step:
     fraction: float                 # busy_ms / mean busy time of all kernels of an event
     kept: bool
     overlaps: list = field(default_factory=list)   # [(unit a, unit b, number of events)]
-    pars: list = field(default_factory=list)       # PAR entries attached through _par_kernels.yaml
+    pars: list = field(default_factory=list)       # PAR entries attached through their kernels (pars.yaml)
 
 
 @dataclass
@@ -164,17 +163,18 @@ def _components(units, pairs):
     return {u: find(u) for u in parent}
 
 
-def find_steps(events, threshold=DEFAULT_THRESHOLD, anchors=None, par_units=None, forbidden=None):
-    """Group the units of `events` into steps (see the module docstring). Returns a Result. `forbidden`: names never
-    tuned (spaces.do_not_tune()); such PARs are not attached."""
-    anchors, par_units, notes, forbidden = anchors or {}, par_units or {}, [], forbidden or {}
+def find_steps(events, threshold=DEFAULT_THRESHOLD, anchors=None, par_units=None):
+    """Group the units of `events` into steps (see the module docstring). Returns a Result. `par_units`: {PAR: [units]},
+    each PAR is attached to the step of its units, which are joined into one step: the PAR changes the time of all."""
+    anchors, par_units, notes = anchors or {}, par_units or {}, []
     n = len(events)
     all_units, pair_events = set(), {}
     for event in events:
         all_units.update(unit for _, _, unit in event.launches)
         for pair in overlapping_pairs(event.launches):
             pair_events[pair] = pair_events.get(pair, 0) + 1
-    group_of = _components(all_units, pair_events)
+    joined = [(units[0], u) for units in ([u for u in us if u in all_units] for us in par_units.values()) for u in units[1:]]
+    group_of = _components(all_units, list(pair_events) + joined)
 
     groups = {}
     for unit, group in group_of.items():
@@ -212,14 +212,12 @@ def find_steps(events, threshold=DEFAULT_THRESHOLD, anchors=None, par_units=None
         overlaps = sorted((a, b, c) for (a, b), c in pair_events.items() if a in members)
         steps.append(Step(name, units, busy, fraction, fraction >= threshold, overlaps))
 
-    for par, unit in par_units.items():
-        owner = next((s for s in steps if unit in s.units), None)
-        if par in forbidden:
-            notes.append(f"{par}: in _par_kernels.yaml but must not be tuned (do_not_tune.yaml), so it is not attached.")
-        elif owner is None:
-            notes.append(f"{par}: its kernel {unit} is not in the trace, so it is not tuned.")
+    for par, units in par_units.items():
+        owner = next((s for s in steps if any(u in s.units for u in units)), None)
+        if owner is None:
+            notes.append(f"{par}: its kernels {', '.join(units)} are not in the trace, so it is not tuned.")
         elif not owner.kept:
-            notes.append(f"{par}: its kernel {unit} is in the dropped step {owner.name}, so it is not tuned.")
+            notes.append(f"{par}: its kernels are in the dropped step {owner.name}, so it is not tuned.")
         elif par not in owner.units:
             owner.pars.append(par)
     return Result(steps, n, event_busy, notes)
@@ -228,12 +226,15 @@ def find_steps(events, threshold=DEFAULT_THRESHOLD, anchors=None, par_units=None
 # --------------------------------------------------------------------------- tune spaces
 
 def load_templates(template_dir):
-    """({entry: definition} from the tune spaces of `template_dir`, notes); the first definition of an entry wins."""
+    """({kernel entry: definition} from the tune spaces of `template_dir`, notes); the first definition of an entry
+    wins. PAR entries are left out: their spaces come from pars.yaml."""
     entries, notes = {}, []
     if not os.path.isdir(template_dir):
         return entries, [f"No template tune spaces in {template_dir}: every kernel gets the default range."]
     for step, space in spaces.load_spaces(template_dir, spaces.discover_steps(template_dir)).items():
         for entry, definition in (space or {}).items():
+            if entry.startswith("PAR_"):
+                continue
             if entry in entries and entries[entry] != definition:
                 notes.append(f"{entry} is defined differently in several template tune spaces: using the first one.")
             entries.setdefault(entry, definition)
@@ -251,16 +252,16 @@ def load_mapping(path):
 def step_space(step, templates, notes, forbidden=None):
     """Tune space of a kept step: the template entry of each unit (default range for a kernel without one, listed in a
     note, since a kernel with constraints needs a template entry), without the units that must not be tuned
-    (`forbidden`, spaces.do_not_tune()): they keep their defaults."""
+    (`forbidden`, spaces.do_not_tune()): they keep their defaults. `templates` holds the PAR spaces too."""
     space, default_range = {}, []
     for unit in list(step.units) + step.pars:
         if unit in (forbidden or {}):
-            notes.append(f"{unit} (step {step.name}) must not be tuned (do_not_tune.yaml): it keeps its default.")
+            notes.append(f"{unit} (step {step.name}) must not be tuned (pars.yaml): it keeps its default.")
         elif unit in templates:
             space[unit] = copy.deepcopy(templates[unit])
         elif unit.startswith("PAR_"):
-            notes.append(f"{unit} (step {step.name}) has no template entry giving its values: not tuned, and the "
-                         "kernels following it are not timed. Add it to a template tune space.")
+            notes.append(f"{unit} (step {step.name}) has no space in pars.yaml: not tuned, and the kernels "
+                         "following it are not timed. Add it there.")
         else:
             space[unit] = copy.deepcopy(DEFAULT_ENTRY)
             default_range.append(unit)
@@ -362,9 +363,11 @@ def find_and_write(views, header_text, template_dir, spaces_out, sources, thresh
     if not events:
         raise ValueError("No kernel of the base header in the trace: nothing to group.")
     templates, template_notes = load_templates(template_dir)
+    pars = spaces.tuned_pars()
+    templates.update((par, space) for par, (_, space) in pars.items())
     forbidden = spaces.do_not_tune()
     result = find_steps(events, threshold, anchors=load_mapping(os.path.join(template_dir, NAMES_FILE)),
-                        par_units=load_mapping(os.path.join(template_dir, PAR_FILE)), forbidden=forbidden)
+                        par_units={par: units for par, (units, _) in pars.items() if units})
     result.notes[:0] = template_notes
     written = write_steps(spaces_out, result, templates, sources, threshold, previous, forbidden)
     log.info(format_result(result, threshold))
@@ -390,8 +393,8 @@ def parse_args(argv=None):
     parser.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD,
                         help="Drop steps whose busy time is below this fraction of the GPU busy time of an event (default 0.01)")
     parser.add_argument("--templates", default=None,
-                        help="Tune-space directory giving the entry of each unit, the step names (_step_names.yaml) and "
-                             f"the PAR attachments (_par_kernels.yaml) (default: ${config.TUNE_SPACE_DIR_VAR}, else the bundled ones)")
+                        help="Tune-space directory giving the entry of each kernel and the step names (_step_names.yaml); "
+                             f"PARs: pars.yaml (default: ${config.TUNE_SPACE_DIR_VAR}, else the bundled ones)")
     add_run_options(parser)
     return parser.parse_args(argv)
 

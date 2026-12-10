@@ -15,8 +15,9 @@ GPU_PCI_CLASSES = ("0x03", "0x12")      # display controllers, processing accele
 
 # Device properties printed by the query program (see device_query), in this order.
 DEVICE_FIELDS = ("warp_size", "max_threads_per_sm", "max_threads_per_block", "max_blocks_per_sm",
-                 "pci_domain", "pci_bus", "pci_device")
-DEFAULT_LIMITS = {"max_threads_per_sm": 2048, "max_threads_per_block": 1024, "max_blocks_per_sm": 24}
+                 "max_shared_per_block", "pci_domain", "pci_bus", "pci_device")
+DEFAULT_LIMITS = {"max_threads_per_sm": 2048, "max_threads_per_block": 1024, "max_blocks_per_sm": 24,
+                  "max_shared_per_block": 49152}   # bytes of static shared memory per block
 # HIP reports no limit of blocks per CU: the tuner caps the minimum blocks per CU it samples at this value.
 AMD_MAX_BLOCKS_PER_CU = 24
 _QUERY = {   # vendor: (header, property struct, getter, compiler, source extension)
@@ -28,8 +29,8 @@ _QUERY_SOURCE = """#include <{header}>
 int main() {{
   {prop} p;
   if ({get}(&p, {device}) != 0) return 1;
-  printf("%d %d %d %d %d %d %d\\n", p.warpSize, p.maxThreadsPerMultiProcessor, p.maxThreadsPerBlock,
-         p.maxBlocksPerMultiProcessor, p.pciDomainID, p.pciBusID, p.pciDeviceID);
+  printf("%d %d %d %d %d %d %d %d\\n", p.warpSize, p.maxThreadsPerMultiProcessor, p.maxThreadsPerBlock,
+         p.maxBlocksPerMultiProcessor, (int)p.sharedMemPerBlock, p.pciDomainID, p.pciBusID, p.pciDeviceID);
   return 0;
 }}
 """

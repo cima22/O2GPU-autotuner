@@ -1,0 +1,55 @@
+# Status of the GPUCA_PAR_ parameters, by tune-space name (PAR_<X> for GPUCA_PAR_<X>). Each entry has one of:
+#   do_not_tune: <reason>   never changed: o2gpu-tune refuses a tune space holding it, o2gpu-steps leaves it out and
+#                           the header rewrite refuses it. A kernel (<Kernel> for GPUCA_LB_GPUTPC<Kernel>) can be listed too.
+#   space: <search space>   the values o2gpu-steps tunes (types: README, "Tune spaces"), with
+#   kernel: <unit or list>  the units whose step tunes it: the PAR changes their code, which the trace cannot show.
+#                           Several units are joined into one step. Without kernel, the PAR is a unit of the trace
+#                           itself: kernels follow it through the links of the header (PAR_CF_SCAN_WORKGROUP_SIZE).
+# The hand-written tune spaces (tune_spaces/) set their own values.
+
+# ---------------------------------------------------------------- tuned
+PAR_CF_SCAN_WORKGROUP_SIZE:
+  space: {type: block_size_range, min: 1, max_value: max_block_size, step: 1}
+PAR_NEIGHBOURS_FINDER_UNROLL_GLOBAL:
+  kernel: NeighboursFinder
+  space: {type: values, values: [2, 4, 8]}
+PAR_NEIGHBOURS_FINDER_UNROLL_SHARED:
+  kernel: NeighboursFinder
+  space: {type: values, values: [0, 1]}
+PAR_NEIGHBOURS_FINDER_MAX_NNEIGHUP:   # mA1, mA2, mB: 3 x 4 B per thread and value; O2 uses 2..10
+  kernel: NeighboursFinder
+  space: {type: shared_memory_range, min: 2, max: 16, kernel: NeighboursFinder, bytes_per_thread: 12}
+PAR_TRACKLET_SELECTOR_HITS_REG_SIZE:  # mHits: 4 B per thread and value; O2 uses 2..27, at most NROWS (152)
+  kernel: TrackletSelector
+  space: {type: shared_memory_range, min: 2, max: 40, kernel: TrackletSelector, bytes_per_thread: 4}
+PAR_NO_ATOMIC_PRECHECK:               # in the cluster search of the fit and of the looper follow-up
+  kernel: [GMMergerTrackFit_def, GMMergerTrackFit_rebuild, GMMergerTrackFit_retry, GMMergerFollowLoopers]
+  space: {type: values, values: [0, 1]}
+
+# ---------------------------------------------------------------- not tuned
+PAR_TPC_MERGER_REBUILD_CONSTRAINED_ROW_MEMORY:
+  do_not_tune: >-
+    Selects how the track rebuild of the merger allocates its row memory (0/1/2, 2 host only): a different algorithm
+    and memory layout, not a performance knob of a kernel.
+PAR_AMD_EUS_PER_CU:
+  do_not_tune: >-
+    Describes the hardware (execution units per compute unit of the AMD GPU), used to turn minimum blocks into waves
+    per EU: a wrong value gives the compiler a wrong picture of the GPU.
+PAR_DEDX_STORAGE_TYPE:
+  do_not_tune: Numeric precision of the stored dE/dx changes the physics output by design.
+PAR_MERGER_INTERPOLATION_ERROR_TYPE:
+  do_not_tune: Numeric precision of the interpolation errors of the merger changes the physics output by design.
+PAR_SORT_STARTHITS:
+  do_not_tune: >-
+    Adds the StartHitsSorter kernel and stores the start hits per row: changes the kernels that run and the order of
+    the tracklets.
+PAR_ALTERNATE_BORDER_SORT:
+  do_not_tune: Switches the border merging between two host-side schedules of its kernels.
+PAR_SORT_BEFORE_FIT:
+  do_not_tune: Adds the track sort kernels before the fit and changes the order in which the tracks are fitted.
+PAR_UNIFIED_MEM_SORT_ON_HOST:
+  do_not_tune: Runs the merger sorts on the host, on memory shared with the GPU; fails on a discrete GPU.
+PAR_UNIFIED_MEM_MERGE_BORDERS_ON_HOST:
+  do_not_tune: Runs the border candidate search on the host, on memory shared with the GPU; fails on a discrete GPU.
+PAR_COMP_GATHER_KERNEL:
+  do_not_tune: Selects which kernel runs the compression gather (0-4), each with other launch bounds.

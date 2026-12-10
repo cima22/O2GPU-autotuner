@@ -80,8 +80,8 @@ o2gpu-tune --tune-spaces steps_run/tune_spaces --dataset tpc_data_dump --output 
 1. **Units.** Each kernel maps to the macro that sets its launch bounds, through the links of the base header. Kernels ending at another macro (`GPUCA_WARP_SIZE`) or without one (rocprim, copies) are not tuned.
 2. **Grouping.** Two units are in the same step when two of their launches overlap for more than 1 % of the shorter one and more than 1 µs, in any event (`MIN_OVERLAP`, `MIN_SHARED_US` in `step_finder.py`); the steps are the connected components.
 3. **Threshold.** Steps below `--threshold` (default 0.01) of an event's GPU busy time are dropped; their units keep their defaults.
-4. **Names.** From `tune_spaces/_step_names.yaml` (`clusterizer`, `tracklet`), else the unit, the kernel class, or `<first unit>_plus<N>`.
-5. **Entries.** Each unit takes its search space from the hand-written tune spaces (`--templates`), else the full block-size range (listed in a note). `PAR` parameters join the step of their kernel as listed in `tune_spaces/_par_kernels.yaml`.
+4. **Names.** From `tune_spaces/_step_names.yaml` (`clusterizer`, `tracklet`, `mergerTrackFit`), else the unit, the kernel class, or `<first unit>_plus<N>`.
+5. **Entries.** Each kernel takes its search space from the hand-written tune spaces (`--templates`), else the full block-size range (listed in a note). `PAR` parameters take theirs from [`pars.yaml`](#pars), and join the step of their kernel.
 
 The report `_steps.yaml` lists every step, the dropped ones and the overlaps.
 
@@ -95,7 +95,7 @@ CompressionKernels_step0attached:
 CFDecodeZSDenseLink:
   block_size: {type: single, values: {nvidia: 32, amd: 64}}               # fixed
 ```
-The minimum blocks per SM/CU is always sampled, up to what fits. A `PAR_*` entry is `{type: range, min, max}`, `{type: values, values}` or `{type: block_size_range, min, max_value, step}`. Each study records its tune space, and a continued run stops if a step's space has changed.
+The minimum blocks per SM/CU is always sampled, up to what fits. A `PAR_*` entry is `{type: range, min, max}`, `{type: values, values}`, `{type: block_size_range, min, max_value, step}` or `{type: shared_memory_range, min, max, kernel, bytes_per_thread}`. The last is for a PAR sizing shared-memory arrays of `kernel` by its block size: like the minimum blocks per SM/CU, a fraction is sampled and mapped to `min` up to what fits in the shared memory of a block (`max_shared_per_block` of the GPU, less 1 KB), so no value fails to compile. Each study records its tune space, and a continued run stops if a step's space has changed.
 
 To set the search space by hand, write the files in a directory of your own and pass it with `--tune-spaces`:
 ```bash
@@ -111,7 +111,21 @@ o2gpu-tune --tune-spaces my_spaces --dataset tpc_data_dump --output tuning_my_sp
 ```
 Only the listed entries are tuned and timed; the rest keeps its defaults. Put kernels that overlap on the GPU in the same file. To change only a few entries, edit the files written by `o2gpu-steps` instead, which are already grouped.
 
-`do_not_tune.yaml` lists the parameters never changed, with their reasons: `PAR_TPC_MERGER_REBUILD_CONSTRAINED_ROW_MEMORY`, `PAR_AMD_EUS_PER_CU`, `PAR_DEDX_STORAGE_TYPE`, `PAR_MERGER_INTERPOLATION_ERROR_TYPE`. Tune spaces holding one are refused, and the header rewrite refuses to change them.
+### PARs
+`O2GPU_autotuner/pars.yaml` sets the status of every `GPUCA_PAR_*` parameter:
+```yaml
+PAR_NEIGHBOURS_FINDER_UNROLL_GLOBAL:          # tuned by o2gpu-steps in the step of its kernel
+  kernel: NeighboursFinder
+  space: {type: values, values: [2, 4, 8]}
+PAR_NO_ATOMIC_PRECHECK:                       # several kernels: joined into one step
+  kernel: [GMMergerTrackFit_def, GMMergerTrackFit_rebuild, GMMergerTrackFit_retry, GMMergerFollowLoopers]
+  space: {type: values, values: [0, 1]}
+PAR_CF_SCAN_WORKGROUP_SIZE:                   # no kernel: kernels follow it through the header, found from the trace
+  space: {type: block_size_range, min: 1, max_value: max_block_size, step: 1}
+PAR_AMD_EUS_PER_CU:                           # never changed
+  do_not_tune: Describes the hardware ...
+```
+A PAR changes the code of its kernels, which the trace cannot show, so `kernel` names the units whose step tunes it. Several units are joined into one step, even if they never overlap, since the PAR changes the time of all of them. Tune spaces holding a `do_not_tune` entry are refused, and the header rewrite refuses to change it; kernels can be listed there too. The hand-written tune spaces set their own values.
 
 ### Trial 0
 Before the first trial the tuner benchmarks the base header and adds it to every study as trial 0, so TPE knows the default of every step. `o2gpu-analyze` always measures the defaults again in its validation. Defaults outside the search space are mapped to the closest sampled values; e.g. on AMD, `960, 8` asks for more waves per EU than fit, which `hipcc` ignores, so trial 0 holds no minimum there. Its user attributes keep the exact defaults.
@@ -145,7 +159,7 @@ Besides its value, each trial has these user attributes in the study:
 |---|---|
 | `default` | `ca`'s default, empty if the parameter is not in the build |
 | `changed` | whether the selected value differs from `ca`'s default |
-| `status` | `tuned`, `linked` (follows a tuned parameter), `not tuned`, `do not tune` (`do_not_tune.yaml`) or `not in build` |
+| `status` | `tuned`, `linked` (follows a tuned parameter), `not tuned`, `do not tune` (`pars.yaml`) or `not in build` |
 | `explored_values` | block sizes (or `PAR` values) of the finished trials: `2\|4\|8`, or `64..1024` for more than 5 |
 | `explored_min_blocks` | the same for the minimum blocks per SM/CU |
 

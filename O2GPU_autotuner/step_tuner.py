@@ -24,6 +24,9 @@ REST_ATTR = "rest_ms:"           # + entry: busy time of the step's other kernel
 TUNED_ATTR = "tuned_entries"     # user attribute of a trial sampled with unit dropout: the entries TPE sampled (the
                                  # others kept the values of the best trial, see StepTuner._dropout_sampler)
 DEFAULT_DROPOUT_UNITS = 3
+SHARED = "shared_memory_range"   # PAR type: the size of shared-memory arrays of its kernel, value x block size
+FRACTION = "_fraction"           # + PAR of type SHARED: its sampled fraction (its value: user attribute)
+SHARED_RESERVE = 1024            # bytes of a kernel's shared memory outside those arrays (scalars, rows)
 
 
 def trial_config(params, user_attrs):
@@ -32,7 +35,7 @@ def trial_config(params, user_attrs):
     defaults; the launch bounds from the user attributes only (the params hold the sampled fractions)."""
     kernels, macros = {}, {}
     for key, value in params.items():
-        if key.startswith("PAR_"):
+        if key.startswith("PAR_") and not key.endswith(FRACTION):
             macros[key] = value
     for key, value in user_attrs.items():
         if key.startswith("PAR_"):
@@ -146,7 +149,8 @@ class StepTuner:
         for entry in entries:
             if entry in tuned:
                 continue
-            names = [entry] if entry.startswith("PAR_") else [f"{entry}_block_size", f"{entry}_blocks_per_sm_fraction"]
+            names = [entry, entry + FRACTION] if entry.startswith("PAR_") else \
+                [f"{entry}_block_size", f"{entry}_blocks_per_sm_fraction"]
             values = {k: best.params[k] for k in names if k in best.params}
             limit = self.cache_block_size_limit.get(entry)
             if limit is not None and values.get(f"{entry}_block_size", 0) > limit:
@@ -209,6 +213,12 @@ class StepTuner:
                     continue
                 block_size, min_blocks_per_sm = self._sample_launch_bounds(param_name, spec)
                 self.params[param_name] = {"block_size": block_size, "blocks_per_sm": min_blocks_per_sm}
+            for param_name, spec in self.config.items():   # SHARED fractions to values: the block sizes are known
+                if param_name.startswith("PAR_") and spec["type"] == SHARED:
+                    low, high = self._shared_range(spec)
+                    value = min(high, low + int(math.floor(self.par_params[param_name] * (high - low + 1))))
+                    self.par_params[param_name] = value
+                    self.trial.set_user_attr(param_name, value)
         except optuna.TrialPruned:
             # No valid value left for some kernel: run this step with defaults and report PRUNED.
             self.pruned = True
@@ -268,6 +278,13 @@ class StepTuner:
             return CategoricalDistribution(warp_values)
         raise ValueError(f"Unknown block_size type '{bs_spec['type']}' for {param_name}")
 
+    def _shared_range(self, spec):
+        """(min, max) of a SHARED PAR: at most what fits in the shared memory of a block with its kernel's block size
+        (in this step, else the largest), and at least min (that compile fails and caps the block size)."""
+        block_size = self.params.get(spec["kernel"], {}).get("block_size") or self.backend.limits["max_threads_per_block"]
+        fit = (self.backend.limits["max_shared_per_block"] - SHARED_RESERVE) // (spec["bytes_per_thread"] * block_size)
+        return spec["min"], max(spec["min"], min(spec["max"], fit))
+
     def _max_bpsm(self, block_size):
         lim = self.backend.limits
         return min(lim["max_threads_per_sm"] // block_size, lim["max_blocks_per_sm"])
@@ -280,6 +297,8 @@ class StepTuner:
         return self.trial.suggest_categorical(name, distribution.choices)
 
     def _sample_par(self, param_name, spec):
+        if spec["type"] == SHARED:   # like the min blocks per SM: a fraction, made a value in sample_params
+            return self.trial.suggest_float(param_name + FRACTION, 0.0, 1.0)
         return self._suggest(param_name, self._par_distribution(param_name, spec))
 
     def _sample_launch_bounds(self, param_name, spec):
@@ -328,9 +347,14 @@ class StepTuner:
         for name, spec in self.config.items():
             if name.startswith("PAR_"):
                 value_default = self.par_params[name]
+                attrs[name] = value_default
+                if spec["type"] == SHARED:   # the fraction giving the closest value in _sample_par
+                    low, high = self._shared_range(spec)
+                    params[name + FRACTION] = (min(max(value_default, low), high) - low + 0.5) / (high - low + 1)
+                    distributions[name + FRACTION] = FloatDistribution(0.0, 1.0)
+                    continue
                 distribution = self._par_distribution(name, spec)
                 params[name], distributions[name] = closest_value(distribution, value_default), distribution
-                attrs[name] = value_default
                 continue
             block_size, blocks_per_sm = self.params[name]["block_size"], self.params[name]["blocks_per_sm"]
             sampled_block_size = block_size

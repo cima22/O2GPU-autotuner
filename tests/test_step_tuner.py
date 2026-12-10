@@ -150,7 +150,7 @@ def test_study_persists_and_resumes(tmp_path):
 
 # ---------------------------------------------------------------- baseline (trial 0: the default configuration)
 
-MI50 = {"max_threads_per_sm": 2560, "max_threads_per_block": 1024, "max_blocks_per_sm": 24}
+MI50 = {"max_threads_per_sm": 2560, "max_threads_per_block": 1024, "max_blocks_per_sm": 24, "max_shared_per_block": 65536}
 UNROLL = {"type": "values", "values": [2, 4, 8]}
 
 
@@ -163,6 +163,30 @@ def amd_tuner(tmp_path, space, **kw):
 def bpsm_from_fraction(fraction, max_bpsm):
     """What _sample_kernel_bpsm makes of a fraction."""
     return min(max_bpsm, math.floor(fraction * (max_bpsm + 1)))
+
+
+SHARED = {"type": "shared_memory_range", "min": 2, "max": 40, "kernel": "K", "bytes_per_thread": 12}
+
+
+def test_shared_memory_par_fits_the_block_size_of_its_kernel(tmp_path):
+    t = amd_tuner(tmp_path, {"PAR_S": SHARED, "K": RANGE})   # the PAR before its kernel
+    seen = set()
+    for _ in range(60):
+        sample(t)
+        bs, value = t.params["K"]["block_size"], t.par_params["PAR_S"]
+        assert 2 <= value <= min(40, (65536 - 1024) // (12 * bs))
+        assert trial_config(t.trial.params, t.trial.user_attrs)["PAR_S"] == value   # not the fraction
+        seen.add(value)
+        t.tell(1.0)
+    assert max(seen) > 5   # small blocks reach values a block of 1024 cannot hold
+
+
+def test_shared_memory_par_baseline_maps_back_to_its_default(tmp_path):
+    t = amd_tuner(tmp_path, {"K": RANGE, "PAR_S": SHARED})
+    t.set_baseline({"K": {"block_size": 960, "blocks_per_sm": 2}, "PAR_S": 4})
+    t.record_baseline(1.0)
+    fraction = t.study.trials[0].params["PAR_S_fraction"]
+    assert 2 + math.floor(fraction * (5 - 2 + 1)) == 4   # 960 threads: at most 5
 
 
 def test_baseline_is_trial_0_with_the_exact_defaults(tmp_path):

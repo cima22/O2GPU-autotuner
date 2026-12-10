@@ -41,7 +41,8 @@ class FakeBackend:
         self.vendor = vendor
         self.warp_size = warp
         self.rtc_log = "rtc.log"
-        self.limits = {"max_threads_per_sm": 2048, "max_threads_per_block": 1024, "max_blocks_per_sm": 32}
+        self.limits = {"max_threads_per_sm": 2048, "max_threads_per_block": 1024, "max_blocks_per_sm": 32,
+                       "max_shared_per_block": 65536}
         self.rtc_plan = []
         self.bench_fail = False
         self.detect = set()
