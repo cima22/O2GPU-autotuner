@@ -147,6 +147,17 @@ def test_ca_runs_in_its_directory_on_the_selected_gpu(tmp_path, gpu):
     assert sorted(p.name for p in ca_dir.iterdir()) == ["ca", "ca_call"]   # nothing written into the build
 
 
+def test_each_event_runs_several_times_without_the_first(tmp_path):
+    """ca -n <events> --runs <runs> processes each event <runs> times in a row; the first run of each is a warm-up."""
+    backend = bare_backend(tmp_path, tmp_path)
+    backend.num_events, backend.num_runs = 3, 4
+    assert backend._events_options() == ["-e", "ds", "--preloadEvents", "--runs", "4", "-n", "3"]
+    assert backend.warm(list(range(12))) == [1, 2, 3, 5, 6, 7, 9, 10, 11]
+    backend.num_events, backend.num_runs = None, 1   # all events, once: nothing to drop
+    assert backend._events_options() == ["-e", "ds", "--preloadEvents", "--runs", "1"]
+    assert backend.warm([5, 6]) == [5, 6]
+
+
 def test_parameter_dump_written_without_shell(tmp_path):
     """The ROOT dump gets its input on stdin, with absolute paths, from the ca directory."""
     ca_dir, output = tmp_path / "build", tmp_path / "run"

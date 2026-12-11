@@ -30,9 +30,10 @@ Each setting is taken from the command-line option, else the environment variabl
 | `--tune-spaces`: `auto`, `bundled` (the hand-written steps) or a directory | `TUNE_SPACE_DIR` | `auto`, see [Steps](#steps) |
 | `--time-budget`: accepts several formats like `30m`, `1h`, `1h30m` or `1:30` | | `30m` |
 | `--trials` / `--startup`: number of trials / TPE startup trials, instead of those derived from the time budget | | |
-| `--nEvents`: events per `ca` run | | 3 runs over the dataset |
+| `--nEvents`: events of the dataset per `ca` run, `0` all | | 3 |
+| `--runs`: runs of each event per `ca` run (`ca --runs`); the first is a warm-up, left out of the times | | 4 |
 | `--backend`: `amd` or `nvidia` | | from the PCI vendor ids in sysfs |
-| `--step-threshold`: with automatic steps, drop the steps below this fraction of the GPU busy time | | 0.01 |
+| `--step-threshold`: with automatic steps, drop the steps below this fraction of the GPU busy time | | 0.002 |
 | `--dropout-units`: entries TPE samples per trial in a step of more entries, see [Unit dropout](#unit-dropout); `0` samples all | | 3 |
 
 Several runs can share a build and a node, each with its own `--output` and `--gpu`:
@@ -50,7 +51,7 @@ o2gpu-tune --dataset tpc_data_dump --output tuning_result_dir --time-budget 10h 
 ```
 The studies, the steps and the baseline are reused, so TPE learns from all earlier trials; these also count as startup trials. TPE can still propose a configuration again: its runs are then averaged.
 
-The tuner stops if `--workdir`, `--dataset`, `--nEvents`, `--gpu` or a tune space differs from the earlier run, since the times would not be comparable. It does not notice a rebuilt `ca` or another node: use a new `--output` for those.
+The tuner stops if `--workdir`, `--dataset`, `--nEvents`, `--runs`, `--gpu` or a tune space differs from the earlier run, since the times would not be comparable. It does not notice a rebuilt `ca` or another node: use a new `--output` for those.
 
 ### Environment for `ca`
 **By default there is nothing to set up**: run the tuner from a plain shell, and it loads the environment `ca` needs by itself.
@@ -79,7 +80,7 @@ o2gpu-tune --tune-spaces steps_run/tune_spaces --dataset tpc_data_dump --output 
 ```
 1. **Units.** Each kernel maps to the macro that sets its launch bounds, through the links of the base header. Kernels ending at another macro (`GPUCA_WARP_SIZE`) or without one (rocprim, copies) are not tuned.
 2. **Grouping.** Two units are in the same step when two of their launches overlap for more than 1 % of the shorter one and more than 1 µs, in any event (`MIN_OVERLAP`, `MIN_SHARED_US` in `step_finder.py`); the steps are the connected components.
-3. **Threshold.** Steps below `--threshold` (default 0.01) of an event's GPU busy time are dropped; their units keep their defaults.
+3. **Threshold.** Steps below `--threshold` (default 0.002) of an event's GPU busy time are dropped; their units keep their defaults.
 4. **Names.** From `tune_spaces/_step_names.yaml` (`clusterizer`, `tracklet`, `mergerTrackFit`), else the unit, the kernel class, or `<first unit>_plus<N>`.
 5. **Entries.** Each kernel takes its search space from the hand-written tune spaces (`--templates`), else the full block-size range (listed in a note). `PAR` parameters take theirs from [`pars.yaml`](#pars), and join the step of their kernel.
 
@@ -173,7 +174,7 @@ The best trial of a study is the luckiest of many noisy runs, so it is measured 
 
 Results: `selection_samples.csv` (busy time of every step in every run, with the GPU clocks) and `selection_summary.yaml`. `--finalists 0` or `1` skips the runs and takes each step's best mean; so does `--deterministic-only`, unless an earlier selection wrote `selection_summary.yaml`, whose choice it checks.
 
-Validation runs `ca` alternately with both configurations (ABBA order, against drift); each run gives one sample, the mean wall time of its events. Welch's t-test compares them, and the verdict is `IMPROVEMENT` or `SLOWDOWN` only if the confidence interval of the gain excludes zero. Options: `--repeats` (rounds, default 5), `--warmup` (default 1), `--confidence` (default 0.95), `--runs` (`ca --runs` when the tuning set no `--nEvents`). Results: `validation_samples.csv`, `validation_summary.yaml`; exit code 1 on a slowdown.
+Validation runs `ca` alternately with both configurations (ABBA order, against drift); each run gives one sample, the mean wall time of its events. Welch's t-test compares them, and the verdict is `IMPROVEMENT` or `SLOWDOWN` only if the confidence interval of the gain excludes zero. Options: `--repeats` (rounds, default 5), `--warmup` (default 1), `--confidence` (default 0.95), `--runs` (runs of each event, the first discarded; default: those of the tuning). Results: `validation_samples.csv`, `validation_summary.yaml`; exit code 1 on a slowdown.
 ```
 [DEFAULT]   mean = 4735.640 ms | std = 4.258 ms | n = 5
 [OPTIMIZED] mean = 4396.780 ms | std = 4.258 ms | n = 5

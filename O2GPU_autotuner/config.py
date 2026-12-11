@@ -6,7 +6,7 @@ The settings of a tuning run are saved in <output>/run_config.yaml (RunConfig), 
 import logging
 import os
 import sys
-from dataclasses import asdict, dataclass, fields
+from dataclasses import MISSING, asdict, dataclass, fields
 from typing import Optional
 
 import yaml
@@ -148,6 +148,7 @@ class RunConfig:
     workdir: str                      # directory of the standalone build
     gpu: Optional[int]
     tune_spaces: str                  # directory of the tune spaces (<output>/tune_spaces with automatic steps)
+    runs: int = 1                     # ca --runs: runs of each event, the first discarded (1 in older run configs)
 
     def save(self, directory):
         with open(os.path.join(directory, RUN_CONFIG), "w") as f:
@@ -162,7 +163,7 @@ def load_run_config(directory):
         raise FileNotFoundError(f"No config found in {directory}")
     with open(path) as f:
         values = yaml.safe_load(f) or {}
-    missing = [f.name for f in fields(RunConfig) if f.name not in values]
+    missing = [f.name for f in fields(RunConfig) if f.name not in values and f.default is MISSING]
     if missing:
         raise ValueError(f"{path} lacks {', '.join(missing)}: it was written by an older o2gpu-tune.")
     return values

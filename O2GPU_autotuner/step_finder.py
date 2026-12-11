@@ -39,7 +39,7 @@ log = logging.getLogger("O2GPU_autotuner.step_finder")   # not __name__: "__main
 NAMES_FILE = "_step_names.yaml"      # {step name: anchor unit}
 REPORT_FILE = "_steps.yaml"          # written next to the generated tune spaces
 DEFAULT_ENTRY = {"block_size": {"type": "range", "min": 1, "max_value": "max_block_size", "step": 1}}
-DEFAULT_THRESHOLD = 0.01
+DEFAULT_THRESHOLD = 0.002
 MIN_OVERLAP = 0.01       # two launches run at the same time if they overlap for more than this of the shorter one
 MIN_SHARED_US = 1.0      # ... and for more than this: kernels run one after the other overlap by less in the trace
 
@@ -391,7 +391,8 @@ def parse_args(argv=None):
                         help="Directory for the generated tune spaces (default: <output>/tune_spaces); give it to "
                              "o2gpu-tune --tune-spaces")
     parser.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD,
-                        help="Drop steps whose busy time is below this fraction of the GPU busy time of an event (default 0.01)")
+                        help="Drop steps whose busy time is below this fraction of the GPU busy time of an event "
+                             f"(default {DEFAULT_THRESHOLD})")
     parser.add_argument("--templates", default=None,
                         help="Tune-space directory giving the entry of each kernel and the step names (_step_names.yaml); "
                              f"PARs: pars.yaml (default: ${config.TUNE_SPACE_DIR_VAR}, else the bundled ones)")

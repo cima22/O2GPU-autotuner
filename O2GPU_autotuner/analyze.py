@@ -382,9 +382,9 @@ def parse_args(argv=None):
     parser.add_argument("--warmup", type=int, default=1,
                         help="Discarded warm-up rounds before measuring, in the selection and the validation (default: 1)")
     parser.add_argument("--confidence", type=float, default=0.95, help="Confidence level of the reported interval (default: 0.95)")
-    parser.add_argument("--runs", type=int, default=12,
-                        help="Benchmark runs (`ca --runs`) per measurement, averaged into one sample; only used when "
-                             "the tuning did not set --nEvents, otherwise `ca -n <nEvents>` is used (default: 12)")
+    parser.add_argument("--runs", type=int, default=None,
+                        help="Runs of each event (`ca --runs`) per measurement, the first discarded (default: those of "
+                             "the tuning, saved in run_config.yaml)")
     parser.add_argument("--workdir", default=None,
                         help="Directory of the standalone build containing ca (default: the one used by o2gpu-tune, saved in "
                              "run_config.yaml)")
@@ -411,7 +411,7 @@ def parse_args(argv=None):
         parser.error("--selection-rounds must be >= 1")
     if args.warmup < 0:
         parser.error("--warmup must be >= 0")
-    if args.runs < 1:
+    if args.runs is not None and args.runs < 1:
         parser.error("--runs must be >= 1")
     if not 0.0 < args.confidence < 1.0:
         parser.error("--confidence must be in (0, 1)")
@@ -447,9 +447,9 @@ def main(argv=None, backend_factory=BenchmarkBackend):
     header_path = os.path.join(workdir, "optimized.h")
     selection_path = os.path.join(workdir, "selection_summary.yaml")
     try:
-        backend = backend_factory(workdir, backend=str(run_config["backend"]), num_runs=args.runs, env=child_env,
-                                  ca_dir=ca_dir, gpu=gpu, dataset=run_config["dataset"],
-                                  num_events=run_config["nEvents"])
+        runs = args.runs or run_config.get("runs", 1)
+        backend = backend_factory(workdir, backend=str(run_config["backend"]), num_runs=runs, env=child_env,
+                                  ca_dir=ca_dir, gpu=gpu, dataset=run_config["dataset"], num_events=run_config["nEvents"])
         candidates = {} if args.deterministic_only else selection_candidates(steps, args.finalists)
         if len(candidates) > 1:
             log.info(f"\n========== SELECTION: {len(candidates)} finalists, {args.warmup} warm-up + "

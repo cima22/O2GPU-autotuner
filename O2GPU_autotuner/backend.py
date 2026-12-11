@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 
 # GPU memory ca allocates (--memSize). It must fit in the GPU's memory.
 GPU_MEMORY = 13_000_000_000
+EVENTS, RUNS = 3, 4   # default events per ca run and runs of each (the first discarded)
 STARTUP_S = 120   # allowance for ca's start-up in the stall timeout of a profiled run
 # Fixed name of the RTC cache file: ca's hash in the name includes uninitialized padding bytes, so the benchmark may not
 # find the file of the compile step. It also disables ca's validity checks: only load what rtc() just compiled.
@@ -94,10 +95,10 @@ def run_and_log(cmd, global_log_path, run_log_path=None, timeout=None, env=None,
 
 
 class BenchmarkBackend:
-    def __init__(self, output_folder, backend="auto", num_runs=3, env=None, ca_dir=None, gpu=None, dataset=None,
+    def __init__(self, output_folder, backend="auto", num_runs=RUNS, env=None, ca_dir=None, gpu=None, dataset=None,
                  num_events=None):
-        """dataset: directory in <ca_dir>/events that ca runs on. num_events: `ca -n`; when not set (None or <= 0),
-        ca runs `num_runs` times over the dataset (`ca --runs`).
+        """dataset: directory in <ca_dir>/events that ca runs on. num_events: `ca -n`, None or <= 0: all its events.
+        ca processes each event `num_runs` times in a row (`ca --runs`); the first of them is a warm-up (warm).
         env: environment for every external program (ca, root, profilers, compilers), e.g. from
         O2GPU_autotuner.environment.capture_env(). None means: inherit this process' environment.
         ca_dir: directory of the standalone build (./ca, events/, include/GPU, share/GPU; default: config.workdir()).
@@ -158,11 +159,18 @@ class BenchmarkBackend:
         return ["--RTCcacheOutput", "1", "--RTCTECHcacheFolder", os.path.join(cache_dir or self.rtc_cache_dir, "")]
 
     def _events_options(self):
-        """-e <dataset> and the number of events (-n) or of runs over the dataset (--runs)."""
-        options = ["-e", self.dataset, "--preloadEvents"]
-        if self.num_events and self.num_events > 0:
-            return options + ["-n", str(self.num_events)]
-        return options + ["--runs", str(self.num_runs)]
+        """-e <dataset>, the number of events (-n, default all) and of runs of each event (--runs)."""
+        options = ["-e", self.dataset, "--preloadEvents", "--runs", str(self.num_runs)]
+        return options + (["-n", str(self.num_events)] if self.num_events and self.num_events > 0 else [])
+
+    def _processings(self):
+        """Events times runs, for the stall timeouts (an unknown number of events counts as one)."""
+        return (self.num_events if self.num_events and self.num_events > 0 else 1) * self.num_runs
+
+    def warm(self, values):
+        """`values` per processing (ca's order: each event num_runs times in a row) without the first run of each event,
+        a warm-up; all of them with a single run."""
+        return values if self.num_runs < 2 else [v for i, v in enumerate(values) if i % self.num_runs]
 
     def _dataset_command(self, dump, *options, cache_dir=None):
         """ca on the dataset with the launch bounds of the parameter dump `dump`, RTC-compiled (or loaded from the RTC
@@ -210,7 +218,7 @@ class BenchmarkBackend:
         command = [self.profiler, *self.profiler_options,
                    *self._dataset_command(dump or self.param_dump, *IGNORE_CACHE_VALID, cache_dir=cache_dir)]
         # stall check: start-up (loading the RTC cache, preloading the events) + a budget per event or run
-        timeout = STARTUP_S + 60 * (self.num_events if self.num_events and self.num_events > 0 else self.num_runs)
+        timeout = STARTUP_S + 60 * self._processings()
         self._views = None
         self.last_run = {"run_start": round(time.time(), 3)}
         self.monitor.start()
@@ -253,9 +261,10 @@ class BenchmarkBackend:
                     subprocess.run(command, cwd=self.output_folder, stdout=f, stderr=f, env=self.env)
 
     def trace_views(self):
-        """The kernel trace of the last profiled run, split into events (traces.split_events); read once per run."""
+        """The kernel trace of the last profiled run, split into events (traces.split_events) without the warm-up runs
+        (warm); read once per run."""
         if self._views is None:
-            self._views = traces.split_events(traces.read_trace(self.trace_file))
+            self._views = self.warm(traces.split_events(traces.read_trace(self.trace_file)))
         return self._views
 
     def busy_times_ms(self, kernel_names):
@@ -263,16 +272,16 @@ class BenchmarkBackend:
         return traces.step_durations_ms(self.trace_views(), kernel_names)
 
     def get_sync_wall_times(self, dump=None):
-        """Run `ca` once without profiler and return the per-event wall times (ms) it prints."""
+        """Run `ca` once without profiler and return the wall times (ms) it prints, without the warm-up runs (warm)."""
         command = self._ca(*self._events_options(), "--RTCenable", "1")
         if dump:
             command += ["--RTCTECHloadLaunchBoundsFromFile", dump]
         # stall timeout check: RTC compilation (no cache here) + per event/run budget
-        timeout = 120 + 60 * (self.num_events if self.num_events and self.num_events > 0 else self.num_runs)
+        timeout = 120 + 60 * self._processings()
         last_run = os.path.join(self.log_dir, "last_run.log")
         run_and_log(command, self.ca_log, run_log_path=last_run, timeout=timeout, env=self.env, cwd=self.ca_dir)
         with open(last_run, errors="replace") as f:
-            return parse_wall_times_ms(f.read())
+            return np.array(self.warm(parse_wall_times_ms(f.read())))
 
     # ------------------------------------------------------------------ parameter dumps
 
@@ -311,7 +320,10 @@ def add_run_options(parser):
     """The options of o2gpu-tune and o2gpu-steps that choose the build, the GPU, the dataset and the base header."""
     parser.add_argument("--dataset", default=None,
                         help=f"Dataset to run on: a directory in <workdir>/events (default: ${config.DATASET_VAR})")
-    parser.add_argument("--nEvents", type=int, help="Number of events per ca run (default: 3 runs over the dataset)")
+    parser.add_argument("--nEvents", type=int, default=EVENTS,
+                        help=f"Events of the dataset per ca run, 0: all (default: {EVENTS})")
+    parser.add_argument("--runs", type=int, default=RUNS,
+                        help=f"Runs of each event per ca run; the first is a discarded warm-up (default: {RUNS})")
     parser.add_argument("--backend", default="auto", help="Force a backend: auto, nvidia, amd")
     parser.add_argument("--workdir", default=None,
                         help=f"Directory of the standalone build containing ca, events/, include/GPU and share/GPU "
@@ -340,8 +352,10 @@ def prepare_run(args, output_dir):
     explicit_parameter_file = config.parameter_file(args.parameter_file)
     env, env_setup = environment.resolve_and_load(args.env_setup, workdir)
     config.check_dataset(workdir, dataset)
+    if args.runs < 1:
+        raise ValueError("--runs must be >= 1")
     backend = BenchmarkBackend(output_dir, backend=args.backend, env=env, ca_dir=workdir, gpu=gpu, dataset=dataset,
-                               num_events=args.nEvents)
+                               num_events=args.nEvents, num_runs=args.runs)
     o2_dir = environment.find_o2_dir(workdir)
     o2_checks.warn_about_bugs(workdir, o2_dir, backend.vendor)
     if explicit_parameter_file:

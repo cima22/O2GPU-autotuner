@@ -121,7 +121,7 @@ def parse_args(argv=None):
                              f"Default: ${config.TUNE_SPACE_DIR_VAR}, else '{AUTO}'.")
     parser.add_argument("--step-threshold", type=float, default=step_finder.DEFAULT_THRESHOLD,
                         help="With automatic steps: drop the steps whose busy time is below this fraction of the GPU "
-                             "busy time of an event (default 0.01)")
+                             f"busy time of an event (default {step_finder.DEFAULT_THRESHOLD})")
     parser.add_argument("--dropout-units", type=int, default=DEFAULT_DROPOUT_UNITS,
                         help="Unit dropout: after the startup trials, in a step of more entries, TPE samples this many "
                              "random entries per trial and the others keep the values of the step's best trial "
@@ -142,7 +142,7 @@ def main(argv=None):
             raise ValueError("--dropout-units must be >= 0")
         # before prepare_run, which rewrites the base header in the output
         config.check_continued_run(output_dir, workdir=config.workdir(args.workdir), dataset=config.dataset(args.dataset),
-                                   nEvents=args.nEvents, gpu=config.gpu(args.gpu))
+                                   nEvents=args.nEvents, runs=args.runs, gpu=config.gpu(args.gpu))
         backend, parameter_file, env_setup = prepare_run(args, output_dir)
         with open(parameter_file, errors="replace") as f:
             header_text = f.read()
@@ -176,6 +176,7 @@ def main(argv=None):
         workdir=backend.ca_dir,
         gpu=gpu,
         tune_spaces=tune_space_dir,
+        runs=backend.num_runs,
     ).save(output_dir)
 
     log.info(f"Steps ({tune_space_dir}):")

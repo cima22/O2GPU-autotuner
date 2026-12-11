@@ -326,12 +326,16 @@ def test_parse_args_validation(argv):
 
 def test_parse_args_defaults():
     a = analyze.parse_args(["d"])
-    assert (a.repeats, a.warmup, a.confidence, a.runs, a.finalists, a.selection_rounds) == (5, 1, 0.95, 12, 3, 5)
+    assert (a.repeats, a.warmup, a.confidence, a.runs, a.finalists, a.selection_rounds) == (5, 1, 0.95, None, 3, 5)
 
 
-@pytest.mark.parametrize("argv, expected", [([], 12), (["--runs", "3"], 3)])
-def test_main_passes_runs_to_backend(make_workdir, tmp_path, monkeypatch, argv, expected):
+@pytest.mark.parametrize("argv, recorded, expected", [([], None, 1), ([], 4, 4), (["--runs", "3"], 4, 3)])
+def test_main_passes_runs_to_backend(make_workdir, tmp_path, monkeypatch, argv, recorded, expected):
+    """The runs of the tuning (1 in an older run_config.yaml), unless --runs is given."""
     workdir, _ = make_workdir(tmp_path)
+    if recorded:
+        config = yaml.safe_load((workdir / "run_config.yaml").read_text())
+        (workdir / "run_config.yaml").write_text(yaml.safe_dump({**config, "runs": recorded}))
     received = {}
 
     def factory(out, backend, num_runs=None, env=None, **kwargs):
