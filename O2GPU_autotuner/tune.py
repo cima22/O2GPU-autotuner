@@ -142,7 +142,8 @@ def main(argv=None):
             raise ValueError("--dropout-units must be >= 0")
         # before prepare_run, which rewrites the base header in the output
         config.check_continued_run(output_dir, workdir=config.workdir(args.workdir), dataset=config.dataset(args.dataset),
-                                   nEvents=args.nEvents, runs=args.runs, gpu=config.gpu(args.gpu))
+                                   nEvents=args.nEvents, runs=args.runs, sync=args.sync,
+                                   gpu=config.gpu(args.gpu))
         backend, parameter_file, env_setup = prepare_run(args, output_dir)
         with open(parameter_file, errors="replace") as f:
             header_text = f.read()
@@ -177,6 +178,7 @@ def main(argv=None):
         gpu=gpu,
         tune_spaces=tune_space_dir,
         runs=backend.num_runs,
+        sync=backend.sync,
     ).save(output_dir)
 
     log.info(f"Steps ({tune_space_dir}):")

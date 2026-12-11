@@ -80,7 +80,7 @@ def bare_backend(ca_dir, output, gpu=None, vendor="amd"):
     """A BenchmarkBackend without GPU detection and device queries."""
     backend = object.__new__(BenchmarkBackend)
     backend.output_folder, backend.env, backend.ca_dir, backend.gpu = str(output), None, str(ca_dir), gpu
-    backend.vendor, backend.dataset = vendor, "ds"
+    backend.vendor, backend.dataset, backend.sync = vendor, "ds", False
     backend.trace_file = str(output / VENDORS[vendor].trace_file)
     backend.scratch = str(output / "work")
     backend.param_dump, backend.rtc_cache_dir = str(output / "work" / "parameters.out"), str(output / "work" / "rtccache")
@@ -140,10 +140,12 @@ def test_ca_runs_in_its_directory_on_the_selected_gpu(tmp_path, gpu):
     assert f"--RTCTECHloadLaunchBoundsFromFile {output}/work/parameters.out" in args
     assert f"--RTCTECHcacheFolder {output}/work/rtccache/" in args
     assert "-e ds" in args and "--noEvents" not in args     # compiled with the settings of the benchmark
-    assert "--RTCTECHignoreCacheValid 1" in args
-    backend.get_sync_wall_times(dump=str(output / "x.par"))
+    assert "--RTCTECHignoreCacheValid" not in args and "--sync" not in args
+    backend.sync = True
+    backend.get_wall_times(dump=str(output / "x.par"))
     cwd, args = call.read_text().splitlines()
     assert cwd == f"cwd={ca_dir}" and "-e ds" in args and ("--gpuDevice 2" in args) == (gpu == 2)
+    assert args.split()[0] == "--sync"
     assert sorted(p.name for p in ca_dir.iterdir()) == ["ca", "ca_call"]   # nothing written into the build
 
 

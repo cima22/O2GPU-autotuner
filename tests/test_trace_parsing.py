@@ -2,10 +2,9 @@ import csv
 
 import numpy as np
 import pytest
-from conftest import FIXTURES
+from conftest import FIXTURES, LAST_KERNEL
 
 from O2GPU_autotuner.traces import (
-    LAST_KERNEL,
     TRACE_COLUMNS,
     parse_amd_trace,
     parse_nvidia_trace,

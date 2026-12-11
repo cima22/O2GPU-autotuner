@@ -10,9 +10,6 @@ import pandas as pd
 
 log = logging.getLogger(__name__)
 
-# Last kernel of the TPC chain: used as event delimiter in the profiler trace.
-LAST_KERNEL = "krnl_GPUTPCCompressionGatherKernels_multiBlock"
-
 TRACE_COLUMNS = ["Kernel_Name", "StartNs", "EndNs", "DurationMs"]
 KERNEL_COLUMN = "Kernel"   # added by split_events: the krnl_ name of the kernel (kernel_id)
 
@@ -70,13 +67,22 @@ def read_trace(path):
                      "times_raw.jsonl from nsys)")
 
 
-def split_events(trace, last_kernel=LAST_KERNEL):
-    """Split a kernel table into per-event views, each ending with `last_kernel` (matched on the krnl_ name, so a
-    profiler that adds a signature or suffix to the names still splits). Kernels after the last delimiter form a
-    final view; empty views are dropped. The views have a KERNEL_COLUMN with the krnl_ name of each kernel (kernel_id),
-    computed once here for step_durations_ms, which runs for many kernel sets per trace."""
+def last_kernel_of(kernels):
+    """The last kernel of the chain: the last one of the trace (`kernels`: krnl_ names in start order), as each event
+    ends with it. None without any."""
+    kernels = kernels.dropna()
+    return kernels.iloc[-1] if len(kernels) else None
+
+
+def split_events(trace, last_kernel=None):
+    """Split a kernel table into per-event views, each ending with `last_kernel` (default: last_kernel_of; matched
+    on the krnl_ name, so a profiler that adds a signature or suffix to the names still splits). Kernels after the last
+    delimiter form a final view; empty views are dropped. The views have a KERNEL_COLUMN with the krnl_ name of each
+    kernel (kernel_id), computed once here for step_durations_ms, which runs for many kernel sets per trace."""
     ordered = trace.sort_values(by="StartNs").reset_index(drop=True)
     ordered[KERNEL_COLUMN] = ordered["Kernel_Name"].map(kernel_id)
+    last_kernel = last_kernel or last_kernel_of(ordered[KERNEL_COLUMN])
+    log.debug(f"Event delimiter: {last_kernel}")
     indices = ordered.index[ordered[KERNEL_COLUMN] == last_kernel].tolist()
     boundaries = [-1] + indices + [len(ordered)]
     views = []

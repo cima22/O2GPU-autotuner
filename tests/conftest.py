@@ -10,7 +10,9 @@ import pandas as pd
 import pytest
 
 from O2GPU_autotuner import base_header, config
-from O2GPU_autotuner.traces import LAST_KERNEL, TRACE_COLUMNS
+from O2GPU_autotuner.traces import TRACE_COLUMNS
+
+LAST_KERNEL = "krnl_GPUTPCCompressionGatherKernels_multiBlock"   # last kernel of the chain in the synthetic traces
 
 optuna.logging.set_verbosity(optuna.logging.ERROR)
 
@@ -33,7 +35,7 @@ class FakeBackend:
       detect       set returned by detect_failing_kernels()
       step_value   busy time returned by busy_times_ms() for any kernels
       busy         if set, busy_times_ms() returns busy(dump of the last profile_benchmark, kernel names) instead
-      wall_times   {dump_path: [array, array, ...]} consumed by get_sync_wall_times()
+      wall_times   {dump_path: [array, array, ...]} consumed by get_wall_times()
     Every call is recorded in `calls`.
     """
 
@@ -88,8 +90,8 @@ class FakeBackend:
             return np.array([self.busy(self.last_dump, list(kernel_names))])
         return np.array([self.step_value])
 
-    def get_sync_wall_times(self, dump=None):
-        self.calls.append(("get_sync_wall_times", dump))
+    def get_wall_times(self, dump=None):
+        self.calls.append(("get_wall_times", dump))
         queue = self.wall_times.get(dump)
         if not queue:
             return np.array([100.0])

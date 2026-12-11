@@ -313,12 +313,12 @@ def measure_interleaved(backend, dumps, repeats, warmup=1):
     for w in range(warmup):
         for label in (DEFAULT, OPTIMIZED):
             log.info(f"Warm-up {w + 1}/{warmup}: {label}")
-            backend.get_sync_wall_times(dump=dumps[label])
+            backend.get_wall_times(dump=dumps[label])
     samples = {DEFAULT: [], OPTIMIZED: []}
     rows = []
     for r, pair in enumerate(measurement_order(repeats)):
         for position, label in enumerate(pair):
-            wall_times = np.asarray(backend.get_sync_wall_times(dump=dumps[label]), dtype=float)
+            wall_times = np.asarray(backend.get_wall_times(dump=dumps[label]), dtype=float)
             if wall_times.size == 0:
                 raise RuntimeError(f"No 'Total Wall Time' found in the output of the {label} run")
             value = float(np.mean(wall_times))
@@ -348,7 +348,8 @@ def run_deterministic_check(det_dir, workdir, run_config, param_file, tuned_conf
     config.check_dataset(det_dir, run_config["dataset"])
     o2_checks.warn_about_bugs(det_dir, environment.find_o2_dir(det_dir), run_config["backend"])
     backend = backend_factory(workdir, backend=str(run_config["backend"]), num_runs=1, env=env, ca_dir=det_dir, gpu=gpu,
-                              dataset=run_config["dataset"], num_events=run_config["nEvents"])
+                              dataset=run_config["dataset"], num_events=run_config["nEvents"],
+                              sync=run_config.get("sync", True))
     scratch = os.path.join(workdir, "work")
     os.makedirs(scratch, exist_ok=True)
     dumps = {DEFAULT: os.path.join(scratch, "deterministic_default.par"),
@@ -449,7 +450,8 @@ def main(argv=None, backend_factory=BenchmarkBackend):
     try:
         runs = args.runs or run_config.get("runs", 1)
         backend = backend_factory(workdir, backend=str(run_config["backend"]), num_runs=runs, env=child_env,
-                                  ca_dir=ca_dir, gpu=gpu, dataset=run_config["dataset"], num_events=run_config["nEvents"])
+                                  ca_dir=ca_dir, gpu=gpu, dataset=run_config["dataset"],
+                                  num_events=run_config["nEvents"], sync=run_config.get("sync", True))
         candidates = {} if args.deterministic_only else selection_candidates(steps, args.finalists)
         if len(candidates) > 1:
             log.info(f"\n========== SELECTION: {len(candidates)} finalists, {args.warmup} warm-up + "

@@ -149,6 +149,7 @@ class RunConfig:
     gpu: Optional[int]
     tune_spaces: str                  # directory of the tune spaces (<output>/tune_spaces with automatic steps)
     runs: int = 1                     # ca --runs: runs of each event, the first discarded (1 in older run configs)
+    sync: bool = True                 # ca --sync (always used by older run configs)
 
     def save(self, directory):
         with open(os.path.join(directory, RUN_CONFIG), "w") as f:

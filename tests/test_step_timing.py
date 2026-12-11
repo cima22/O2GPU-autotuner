@@ -3,11 +3,10 @@ import warnings
 
 import numpy as np
 import pytest
-from conftest import FIXTURES, event_rows, make_trace
+from conftest import FIXTURES, LAST_KERNEL, event_rows, make_trace
 
 from O2GPU_autotuner.base_header import step_kernels
 from O2GPU_autotuner.traces import (
-    LAST_KERNEL,
     busy_ns,
     mean_std,
     parse_amd_trace,
@@ -57,9 +56,18 @@ def test_split_without_delimiter_is_one_event():
 
 def test_split_trailing_kernels_form_last_event():
     trace = make_trace(event_rows(0, [("TrackletConstructor", 1, 2)]) + [("krnl_GPUTPCTrackletSelector", 10**9, 10**9 + 5)])
-    events = split_events(trace)
+    events = split_events(trace, LAST_KERNEL)
     assert len(events) == 2
     assert list(events[1]["Kernel_Name"]) == ["krnl_GPUTPCTrackletSelector"]
+
+
+def test_split_on_the_last_kernel_of_the_trace():
+    """The delimiter is the trace's last kernel, whatever the chain ends with (e.g. the track output in --async);
+    other entries after it (copies) form a final view."""
+    chain = [("krnl_GPUTPCTrackletConstructor", 0, 2), ("krnl_GPUTPCGMO2Output_output", 3, 4)]
+    rows = [(n, t0 + s, t0 + e) for t0 in (0, 100) for n, s, e in chain] + [("__amd_rocclr_copyBuffer", 200, 201)]
+    events = split_events(make_trace(rows))
+    assert [list(ev["Kernel_Name"]) for ev in events] == [[n for n, _, _ in chain]] * 2 + [["__amd_rocclr_copyBuffer"]]
 
 
 # ---------------------------------------------------------------- step_durations_ms

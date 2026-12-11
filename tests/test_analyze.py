@@ -221,7 +221,7 @@ def test_measure_interleaved_order_and_samples():
     dumps = {"default": "d.par", "optimized": "o.par"}
     be.wall_times = {"d.par": [[1.0], [10.0, 20.0], [12.0, 22.0]], "o.par": [[1.0], [8.0, 18.0], [9.0, 19.0]]}
     samples, rows = analyze.measure_interleaved(be, dumps, repeats=2, warmup=1)
-    calls = [c[1] for c in be.calls if c[0] == "get_sync_wall_times"]
+    calls = [c[1] for c in be.calls if c[0] == "get_wall_times"]
     assert calls == ["d.par", "o.par",            # warm-up (discarded)
                      "d.par", "o.par",            # round 1: A B
                      "o.par", "d.par"]            # round 2: B A
@@ -416,7 +416,7 @@ def test_deterministic_only(make_workdir, tmp_path, capsys, optimized_tracks, co
 
     assert analyze.main([str(workdir), "--deterministic-only", "--deterministic-workdir", str(det)],
                         backend_factory=factory) == code
-    assert not [c for c in main_be.calls if c[0] == "get_sync_wall_times"]      # no timing validation
+    assert not [c for c in main_be.calls if c[0] == "get_wall_times"]      # no timing validation
     assert len(det_be.commands) == 3
     summary = yaml.safe_load((workdir / "deterministic_summary.yaml").read_text())
     assert summary["verdict"] == verdict and summary["build"] == str(det)

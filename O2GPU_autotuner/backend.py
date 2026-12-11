@@ -22,9 +22,6 @@ log = logging.getLogger(__name__)
 GPU_MEMORY = 13_000_000_000
 EVENTS, RUNS = 3, 4   # default events per ca run and runs of each (the first discarded)
 STARTUP_S = 120   # allowance for ca's start-up in the stall timeout of a profiled run
-# Fixed name of the RTC cache file: ca's hash in the name includes uninitialized padding bytes, so the benchmark may not
-# find the file of the compile step. It also disables ca's validity checks: only load what rtc() just compiled.
-IGNORE_CACHE_VALID = ["--RTCTECHignoreCacheValid", "1"]
 
 
 def detect_failing_kernels_amd(log_text):
@@ -96,7 +93,7 @@ def run_and_log(cmd, global_log_path, run_log_path=None, timeout=None, env=None,
 
 class BenchmarkBackend:
     def __init__(self, output_folder, backend="auto", num_runs=RUNS, env=None, ca_dir=None, gpu=None, dataset=None,
-                 num_events=None):
+                 num_events=None, sync=False):
         """dataset: directory in <ca_dir>/events that ca runs on. num_events: `ca -n`, None or <= 0: all its events.
         ca processes each event `num_runs` times in a row (`ca --runs`); the first of them is a warm-up (warm).
         env: environment for every external program (ca, root, profilers, compilers), e.g. from
@@ -104,6 +101,7 @@ class BenchmarkBackend:
         ca_dir: directory of the standalone build (./ca, events/, include/GPU, share/GPU; default: config.workdir()).
         ca and root run with it as current directory; this process never changes its own.
         gpu: device index passed to ca (--gpuDevice) and used by the device query; None: ca's automatic choice.
+        sync: run ca with --sync (settings of the synchronous reconstruction).
         A run writes only to output_folder, its scratch files to <output_folder>/work/ (rewritten header, parameter
         dump, RTC cache) and its logs to <output_folder>/logs/, so several runs can share a build and a node."""
         self.env = env
@@ -122,6 +120,7 @@ class BenchmarkBackend:
         self.num_runs = num_runs
         self.num_events = num_events
         self.dataset = dataset
+        self.sync = sync
         self.mem_size = GPU_MEMORY
         self.vendor = backend if backend != "auto" else gpu_info.detect_vendor()   # "amd" or "nvidia"
         if self.vendor not in VENDORS:
@@ -150,7 +149,8 @@ class BenchmarkBackend:
     def _ca(self, *args):
         """Command running the ca of ca_dir on the selected GPU, with `args`. Run it with cwd=self.ca_dir:
         ca reads events/<dataset> relative to its current directory."""
-        command = [os.path.join(self.ca_dir, "ca"), "--sync", "-g", "--gpuType", self.gpu_lang, "--memSize", str(self.mem_size)]
+        command = [os.path.join(self.ca_dir, "ca"), *(["--sync"] if self.sync else []),
+                   "-g", "--gpuType", self.gpu_lang, "--memSize", str(self.mem_size)]
         if self.gpu is not None:
             command += ["--gpuDevice", str(self.gpu)]
         return command + list(args)
@@ -184,14 +184,13 @@ class BenchmarkBackend:
         Raises RuntimeError / TimeoutError if compilation fails. rtc_log holds only this attempt's output, so the failing
         kernels can be read from it (detect_failing_kernels); every attempt is also appended to rtc_history.log."""
         history = os.path.join(self.log_dir, "rtc_history.log")
-        # IGNORE_CACHE_VALID: the benchmark loads whatever is in the cache, so it must hold only this configuration
+        # Empty cache: this configuration is always compiled, so rtc_log shows its failing kernels
         cache_dir = cache_dir or self.rtc_cache_dir
         shutil.rmtree(cache_dir, ignore_errors=True)
         os.makedirs(cache_dir)
         # With the dataset, whose settings are compiled in (with --noEvents, ca disables dE/dx). No event is read:
         # runTest 2 exits after compiling.
-        command = self._dataset_command(dump or self.param_dump, *IGNORE_CACHE_VALID, "--RTCTECHrunTest", "2",
-                                        cache_dir=cache_dir)
+        command = self._dataset_command(dump or self.param_dump, "--RTCTECHrunTest", "2", cache_dir=cache_dir)
         with open(history, "a") as f:
             f.write(f"\n===== RTC {datetime.now().isoformat(sep=' ', timespec='seconds')}: {' '.join(command)}\n")
         run_and_log(command, history, run_log_path=self.rtc_log, timeout=120, env=self.env, cwd=self.ca_dir)
@@ -216,7 +215,7 @@ class BenchmarkBackend:
         alternating between them). The kernel trace is in trace_file; the GPU's clocks, temperature and power during
         the run in last_run and gpu_samples.csv."""
         command = [self.profiler, *self.profiler_options,
-                   *self._dataset_command(dump or self.param_dump, *IGNORE_CACHE_VALID, cache_dir=cache_dir)]
+                   *self._dataset_command(dump or self.param_dump, cache_dir=cache_dir)]
         # stall check: start-up (loading the RTC cache, preloading the events) + a budget per event or run
         timeout = STARTUP_S + 60 * self._processings()
         self._views = None
@@ -271,7 +270,7 @@ class BenchmarkBackend:
         """Per event of the last profiled run, the busy time (ms) of the kernels `kernel_names` (trace names)."""
         return traces.step_durations_ms(self.trace_views(), kernel_names)
 
-    def get_sync_wall_times(self, dump=None):
+    def get_wall_times(self, dump=None):
         """Run `ca` once without profiler and return the wall times (ms) it prints, without the warm-up runs (warm)."""
         command = self._ca(*self._events_options(), "--RTCenable", "1")
         if dump:
@@ -324,6 +323,8 @@ def add_run_options(parser):
                         help=f"Events of the dataset per ca run, 0: all (default: {EVENTS})")
     parser.add_argument("--runs", type=int, default=RUNS,
                         help=f"Runs of each event per ca run; the first is a discarded warm-up (default: {RUNS})")
+    parser.add_argument("--sync", action="store_true",
+                        help="Run ca with --sync, the settings of the synchronous reconstruction (default: without)")
     parser.add_argument("--backend", default="auto", help="Force a backend: auto, nvidia, amd")
     parser.add_argument("--workdir", default=None,
                         help=f"Directory of the standalone build containing ca, events/, include/GPU and share/GPU "
@@ -355,7 +356,7 @@ def prepare_run(args, output_dir):
     if args.runs < 1:
         raise ValueError("--runs must be >= 1")
     backend = BenchmarkBackend(output_dir, backend=args.backend, env=env, ca_dir=workdir, gpu=gpu, dataset=dataset,
-                               num_events=args.nEvents, num_runs=args.runs)
+                               num_events=args.nEvents, num_runs=args.runs, sync=args.sync)
     o2_dir = environment.find_o2_dir(workdir)
     o2_checks.warn_about_bugs(workdir, o2_dir, backend.vendor)
     if explicit_parameter_file:

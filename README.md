@@ -32,6 +32,7 @@ Each setting is taken from the command-line option, else the environment variabl
 | `--trials` / `--startup`: number of trials / TPE startup trials, instead of those derived from the time budget | | |
 | `--nEvents`: events of the dataset per `ca` run, `0` all | | 3 |
 | `--runs`: runs of each event per `ca` run (`ca --runs`); the first is a warm-up, left out of the times | | 4 |
+| `--sync`: run `ca` with `--sync`, the settings of the synchronous reconstruction | | off |
 | `--backend`: `amd` or `nvidia` | | from the PCI vendor ids in sysfs |
 | `--step-threshold`: with automatic steps, drop the steps below this fraction of the GPU busy time | | 0.002 |
 | `--dropout-units`: entries TPE samples per trial in a step of more entries, see [Unit dropout](#unit-dropout); `0` samples all | | 3 |
@@ -51,7 +52,7 @@ o2gpu-tune --dataset tpc_data_dump --output tuning_result_dir --time-budget 10h 
 ```
 The studies, the steps and the baseline are reused, so TPE learns from all earlier trials; these also count as startup trials. TPE can still propose a configuration again: its runs are then averaged.
 
-The tuner stops if `--workdir`, `--dataset`, `--nEvents`, `--runs`, `--gpu` or a tune space differs from the earlier run, since the times would not be comparable. It does not notice a rebuilt `ca` or another node: use a new `--output` for those.
+The tuner stops if `--workdir`, `--dataset`, `--nEvents`, `--runs`, `--sync`, `--gpu` or a tune space differs from the earlier run, since the times would not be comparable. It does not notice a rebuilt `ca` or another node: use a new `--output` for those.
 
 ### Environment for `ca`
 **By default there is nothing to set up**: run the tuner from a plain shell, and it loads the environment `ca` needs by itself.

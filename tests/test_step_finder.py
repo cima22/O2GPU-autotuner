@@ -3,7 +3,7 @@ generated tune spaces."""
 
 import pytest
 import yaml
-from conftest import FIXTURES, FakeBackend, event_rows, generated_header, make_trace
+from conftest import FIXTURES, LAST_KERNEL, FakeBackend, event_rows, generated_header, make_trace
 
 from O2GPU_autotuner import base_header as bh
 from O2GPU_autotuner import config, tune
@@ -127,7 +127,8 @@ def test_threshold_drops_small_steps():
 
 
 def test_events_without_units_are_ignored():
-    views = split_events(make_trace(event_rows(0, [("A", 0, 10)]) + [("krnl_GPUTPCZSLink", 10**10, 10**10 + 5 * MS)]))
+    views = split_events(make_trace(event_rows(0, [("A", 0, 10)]) + [("krnl_GPUTPCZSLink", 10**10, 10**10 + 5 * MS)]),
+                         LAST_KERNEL)
     assert len(views) == 2 and len(sf.collect_events(views, UNITS)) == 1
 
 
