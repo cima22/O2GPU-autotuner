@@ -202,6 +202,8 @@ python3 -m pip install --user -e ".[dev]"
 python3 -m pytest                # e.g. -k orchestrator, -x --lf
 ruff check .                     # linter (pyproject.toml); --fix fixes the simple problems
 ```
+To run the linter before every commit, enable the hook once per clone with `git config core.hooksPath .githooks` (`git commit --no-verify` skips it).
+
 GitHub runs both at every push and pull request (`.github/workflows/tests.yml`, Python 3.12); results are in the **Actions** tab. To make a fixture from a new profiler output, use `tools/make_fixtures.py`.
 
 The GPU tests are opt-in (they are the "deselected" ones), for a GPU node with the same settings as a tuning:

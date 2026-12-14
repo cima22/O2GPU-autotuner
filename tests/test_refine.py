@@ -84,7 +84,7 @@ def test_max_scratch_bytes(tmp_path):
     assert traces.max_scratch_bytes(str(trace)) == 0
 
 
-def test_main_refines_and_writes_the_changes(make_workdir, tmp_path, capsys):
+def test_main_refines_and_writes_the_changes(make_workdir, tmp_path, capsys):  # noqa: F811
     workdir, best = make_workdir(tmp_path)
     (tmp_path / "hdr.h").write_text(HEADER)
     be = FakeBackend()

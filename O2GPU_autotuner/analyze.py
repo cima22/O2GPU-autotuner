@@ -489,7 +489,7 @@ def main(argv=None, backend_factory=BenchmarkBackend):
         else:
             tuned_config = merged(s.ranked[0][0] for s in steps)
         if args.refine and not args.deterministic_only:
-            from O2GPU_autotuner import refine   # imports this module
+            from O2GPU_autotuner import refine  # imports this module
             tuned_config = refine.run(backend, steps, tuned_config, header_text, param_file, workdir,
                                       args.refine_rounds, args.warmup, args.confidence)
 
