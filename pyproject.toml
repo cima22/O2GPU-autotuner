@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "O2GPU-autotuner"
-version = "0.2.0"
+version = "1.0.0"
 description = "GPU autotuner for O2"
 authors = [{name = "Gabriele Cimador"}]
 requires-python = ">=3.9"
