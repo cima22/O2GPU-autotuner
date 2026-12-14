@@ -308,6 +308,8 @@ class StepTuner:
         distribution = self._block_size_distribution(param_name, bs_spec)
         if distribution is None:
             block_size = bs_spec["values"][self.backend.vendor]
+            if block_size == "warp":   # the kernel needs exactly one warp
+                block_size = self.backend.warp_size
         else:
             block_size = self._suggest(f"{param_name}_block_size", distribution)
         block_size = (block_size // self.backend.warp_size) * self.backend.warp_size

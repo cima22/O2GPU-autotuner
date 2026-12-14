@@ -69,6 +69,12 @@ def test_single_uses_vendor_value_rounded_to_warp(tmp_path):
     assert sample(tuner(tmp_path, space, "amd", 64)).params["K"]["block_size"] == 256
 
 
+def test_single_warp_follows_the_device(tmp_path):
+    space = {"K": {"block_size": {"type": "single", "values": {"nvidia": "warp", "amd": "warp"}}}}
+    for warp in (32, 64):
+        assert sample(tuner(tmp_path, space, "amd", warp)).params["K"]["block_size"] == warp
+
+
 def test_par_parameters(tmp_path):
     space = {
         "PAR_A": {"type": "range", "min": 2, "max": 5},

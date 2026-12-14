@@ -8,8 +8,8 @@ CFDecodeZSDenseLink:
   block_size:
     type: single
     values:
-      nvidia: 32
-      amd: 64
+      nvidia: warp
+      amd: warp
 CFDeconvolution:
   block_size:
     type: range
