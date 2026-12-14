@@ -270,12 +270,20 @@ class BenchmarkBackend:
         """Per event of the last profiled run, the busy time (ms) of the kernels `kernel_names` (trace names)."""
         return traces.step_durations_ms(self.trace_views(), kernel_names)
 
-    def get_wall_times(self, dump=None):
-        """Run `ca` once without profiler and return the wall times (ms) it prints, without the warm-up runs (warm)."""
-        command = self._ca(*self._events_options(), "--RTCenable", "1")
-        if dump:
-            command += ["--RTCTECHloadLaunchBoundsFromFile", dump]
-        # stall timeout check: RTC compilation (no cache here) + per event/run budget
+    def max_scratch_bytes(self):
+        """Largest scratch (stack) memory per thread of a kernel in the last profiled run's trace, 0 if unknown."""
+        return traces.max_scratch_bytes(self.trace_file)
+
+    def get_wall_times(self, dump=None, cache_dir=None, options=()):
+        """Run `ca` once without profiler, with the extra `options`, and return the wall times (ms) it prints, without
+        the warm-up runs (warm). With `cache_dir`, the kernels of `dump` are loaded from that RTC cache."""
+        if cache_dir:
+            command = self._dataset_command(dump, *options, cache_dir=cache_dir)
+        else:
+            command = self._ca(*self._events_options(), "--RTCenable", "1", *options)
+            if dump:
+                command += ["--RTCTECHloadLaunchBoundsFromFile", dump]
+        # stall timeout check: RTC compilation + per event/run budget
         timeout = 120 + 60 * self._processings()
         last_run = os.path.join(self.log_dir, "last_run.log")
         run_and_log(command, self.ca_log, run_log_path=last_run, timeout=timeout, env=self.env, cwd=self.ca_dir)

@@ -36,6 +36,8 @@ class FakeBackend:
       step_value   busy time returned by busy_times_ms() for any kernels
       busy         if set, busy_times_ms() returns busy(dump of the last profile_benchmark, kernel names) instead
       wall_times   {dump_path: [array, array, ...]} consumed by get_wall_times()
+      wall         if set, get_wall_times() returns [wall(dump, options)] instead
+      scratch      returned by max_scratch_bytes()
     Every call is recorded in `calls`.
     """
 
@@ -52,6 +54,8 @@ class FakeBackend:
         self.busy = None
         self.last_dump = None
         self.wall_times = {}
+        self.wall = None
+        self.scratch = 0
         self.compiled_configs = []
         self.written = []
         self.calls = []
@@ -90,8 +94,13 @@ class FakeBackend:
             return np.array([self.busy(self.last_dump, list(kernel_names))])
         return np.array([self.step_value])
 
-    def get_wall_times(self, dump=None):
-        self.calls.append(("get_wall_times", dump))
+    def max_scratch_bytes(self):
+        return self.scratch
+
+    def get_wall_times(self, dump=None, cache_dir=None, options=()):
+        self.calls.append(("get_wall_times", dump, list(options)) if options else ("get_wall_times", dump))
+        if self.wall is not None:
+            return np.array([self.wall(dump, list(options))])
         queue = self.wall_times.get(dump)
         if not queue:
             return np.array([100.0])

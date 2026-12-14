@@ -128,8 +128,9 @@ def format_report(c):
 class StepResult:
     """A tuned step: the kernels it is timed on and its distinct configurations, best first."""
     name: str
-    kernels: list       # trace names (krnl_...)
+    kernels: dict       # {trace name (krnl_...): its tune-space entry}
     ranked: list        # [(config, mean ms over its runs, number of runs)], by mean; without the default configuration
+    space: dict = None  # its tune space
 
 
 def ranked_configs(study):
@@ -167,7 +168,7 @@ def load_steps(workdir, header_text, tune_space_dir=None):
         if not ranked:
             log.info(f"{name}: no finished trial besides the defaults: keeps its defaults")
             continue
-        steps.append(StepResult(name, list(base_header.step_kernels(header_text, space)), ranked))
+        steps.append(StepResult(name, base_header.step_kernels(header_text, space), ranked, space))
         best, mean, n = ranked[0]
         log.info(f"{name}: {len(ranked)} configurations; best mean {mean:.3f} ms over {n} runs: {best}")
     return steps
@@ -394,6 +395,11 @@ def parse_args(argv=None):
     parser.add_argument("--env-setup", default=None,
                         help="Shell snippet preparing the environment for ca/root, or 'none' (default: the one "
                              "used by o2gpu-tune, saved in run_config.yaml)")
+    parser.add_argument("--refine", action="store_true",
+                        help="After the selection, try block size +-warp of the main kernels of the large steps, the "
+                             "compression gather mode and the RTC stack size (see README)")
+    parser.add_argument("--refine-rounds", type=int, default=5,
+                        help="Measured rounds per candidate of the refinement (default: 5)")
     parser.add_argument("--deterministic-workdir", default=None,
                         help="Standalone build compiled with GPUCA_DETERMINISTIC_MODE=GPU: also check that the tuned "
                              "parameters give exactly the results of the defaults there "
@@ -410,6 +416,8 @@ def parse_args(argv=None):
         parser.error("--finalists must be >= 0")
     if args.selection_rounds < 1:
         parser.error("--selection-rounds must be >= 1")
+    if args.refine_rounds < 2:
+        parser.error("--refine-rounds must be >= 2")
     if args.warmup < 0:
         parser.error("--warmup must be >= 0")
     if args.runs is not None and args.runs < 1:
@@ -473,8 +481,17 @@ def main(argv=None, backend_factory=BenchmarkBackend):
             with open(selection_path) as f:
                 tuned_config = merged(s["config"] for s in yaml.safe_load(f).values() if s["choice"] == "tuned")
             log.info(f"Configuration chosen by the earlier selection ({selection_path})")
+            refine_path = os.path.join(workdir, "refine_summary.yaml")
+            if os.path.isfile(refine_path):
+                with open(refine_path) as f:
+                    tuned_config.update(yaml.safe_load(f)["changes"])
+                log.info(f"With the changes of the earlier refinement ({refine_path})")
         else:
             tuned_config = merged(s.ranked[0][0] for s in steps)
+        if args.refine and not args.deterministic_only:
+            from O2GPU_autotuner import refine   # imports this module
+            tuned_config = refine.run(backend, steps, tuned_config, header_text, param_file, workdir,
+                                      args.refine_rounds, args.warmup, args.confidence)
 
         log.info("\n========== WRITING PARAM FILE ==========\n")
         backend.update_param_file({}, param_file, dump_path=dumps[DEFAULT])

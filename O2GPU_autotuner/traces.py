@@ -93,6 +93,24 @@ def split_events(trace, last_kernel=None):
     return views
 
 
+def max_scratch_bytes(path):
+    """Largest scratch memory per thread of a krnl_ kernel in a trace file: Scratch_Size (rocprofv3 CSV) or
+    localMemoryPerThread (nsys JSON lines); 0 without it."""
+    if path.endswith(".csv"):
+        stats = pd.read_csv(path)
+        if "Scratch_Size" not in stats:
+            return 0
+        sizes = stats.loc[stats["Kernel_Name"].map(kernel_id).notna(), "Scratch_Size"]
+    else:
+        with open(path) as f:
+            rows = [json.loads(line) for line in f if line.strip()]
+        names = {r.get("id"): r.get("value") for r in rows if isinstance(r, dict) and r.get("table") == "StringIds"}
+        sizes = [r.get("localMemoryPerThread") or 0 for r in rows if isinstance(r, dict)
+                 and r.get("table") == "CUPTI_ACTIVITY_KIND_KERNEL" and kernel_id(names.get(r.get("demangledName")))]
+    sizes = pd.to_numeric(pd.Series(sizes, dtype=object), errors="coerce").dropna()
+    return int(sizes.max()) if len(sizes) else 0
+
+
 _KERNEL_ID = re.compile(r"\bkrnl_\w+")
 
 

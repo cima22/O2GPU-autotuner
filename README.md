@@ -175,7 +175,15 @@ The best trial of a study is the luckiest of many noisy runs, so it is measured 
 
 Results: `selection_samples.csv` (busy time of every step in every run, with the GPU clocks) and `selection_summary.yaml`. `--finalists 0` or `1` skips the runs and takes each step's best mean; so does `--deterministic-only`, unless an earlier selection wrote `selection_summary.yaml`, whose choice it checks.
 
-Validation runs `ca` alternately with both configurations (ABBA order, against drift); each run gives one sample, the mean wall time of its events. Welch's t-test compares them, and the verdict is `IMPROVEMENT` or `SLOWDOWN` only if the confidence interval of the gain excludes zero. Options: `--repeats` (rounds, default 5), `--warmup` (default 1), `--confidence` (default 0.95), `--runs` (runs of each event, the first discarded; default: those of the tuning). Results: `validation_samples.csv`, `validation_summary.yaml`; exit code 1 on a slowdown.
+### Refinement
+`--refine` runs two more phases between the selection and the validation, on the selected configuration:
+- **Block size ±warp.** In steps with at least 5 tuned entries, the kernels with at least 20 % of the step's busy time (one profiled run) are moved by one warp. Each iteration measures the current configuration and two candidates, +warp and −warp of one such kernel in every step, as the selection does. A step takes a move whose gain has a confidence interval above zero and continues in that direction (at most 3 moves), else goes to its next kernel.
+- **Gather mode and stack size.** `PAR_COMP_GATHER_MODE` 2 vs 3 (`--PROCtpcCompressionGatherMode`), then `PAR_RTC_STACK_SIZE` among its default and 1, 2 and 4 times the largest scratch per thread of the trace, rounded up to 1 KiB (`--BACKENDoverrideStackSize`). These are run-time options: all runs load one RTC cache. They are measured on wall time, with rotating order, and changed only on a significant gain.
+
+`--refine-rounds` sets the measured rounds per candidate (default 5). The changes go into `optimized.h`, `optimized.par` and the CSV files. Results: `refine_samples.csv`, `refine_summary.yaml`; `--deterministic-only` also checks the changes of an earlier refinement.
+
+### Validation
+It runs `ca` alternately with both configurations (ABBA order, against drift); each run gives one sample, the mean wall time of its events. Welch's t-test compares them, and the verdict is `IMPROVEMENT` or `SLOWDOWN` only if the confidence interval of the gain excludes zero. Options: `--repeats` (rounds, default 5), `--warmup` (default 1), `--confidence` (default 0.95), `--runs` (runs of each event, the first discarded; default: those of the tuning). Results: `validation_samples.csv`, `validation_summary.yaml`; exit code 1 on a slowdown.
 ```
 [DEFAULT]   mean = 4735.640 ms | std = 4.258 ms | n = 5
 [OPTIMIZED] mean = 4396.780 ms | std = 4.258 ms | n = 5

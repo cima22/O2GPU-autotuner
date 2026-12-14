@@ -132,7 +132,7 @@ def test_ca_runs_in_its_directory_on_the_selected_gpu(tmp_path, gpu):
     stale.parent.mkdir()
     stale.touch()
     backend.rtc()
-    assert not stale.exists()   # ca would load it: the cache validity is ignored
+    assert not stale.exists()   # ca would load it as the latest cache
     cwd, args = call.read_text().splitlines()
     assert cwd == f"cwd={ca_dir}"
     assert ("--gpuDevice 2" in args) == (gpu == 2)
@@ -146,6 +146,9 @@ def test_ca_runs_in_its_directory_on_the_selected_gpu(tmp_path, gpu):
     cwd, args = call.read_text().splitlines()
     assert cwd == f"cwd={ca_dir}" and "-e ds" in args and ("--gpuDevice 2" in args) == (gpu == 2)
     assert args.split()[0] == "--sync"
+    backend.get_wall_times(dump="x.par", cache_dir=str(output / "c"), options=["--PROCtpcCompressionGatherMode", "2"])
+    args = call.read_text().splitlines()[1]
+    assert f"--RTCTECHcacheFolder {output / 'c'}/" in args and args.endswith("--PROCtpcCompressionGatherMode 2")
     assert sorted(p.name for p in ca_dir.iterdir()) == ["ca", "ca_call"]   # nothing written into the build
 
 

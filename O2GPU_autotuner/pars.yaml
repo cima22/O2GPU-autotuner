@@ -6,6 +6,7 @@
 #                           Several units are joined into one step. Without kernel, the PAR is a unit of the trace
 #                           itself: kernels follow it through the links of the header (PAR_CF_SCAN_WORKGROUP_SIZE).
 # The hand-written tune spaces (tune_spaces/) set their own values.
+# PAR_COMP_GATHER_MODE and PAR_RTC_STACK_SIZE are run-time settings without a kernel: o2gpu-analyze --refine sets them.
 
 # ---------------------------------------------------------------- tuned
 PAR_CF_SCAN_WORKGROUP_SIZE:

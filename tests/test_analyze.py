@@ -71,7 +71,7 @@ def test_load_steps_best_configurations(tmp_path, make_workdir):
     assert [s.name for s in steps] == ["merger", "tracklet"]
     assert analyze.merged(s.ranked[0][0] for s in steps) == {**best["tracklet"], **best["merger"]}
     tracklet = steps[1]
-    assert tracklet.kernels == ["krnl_GPUTPCTrackletConstructor", "krnl_GPUTPCTrackletSelector"]
+    assert list(tracklet.kernels) == ["krnl_GPUTPCTrackletConstructor", "krnl_GPUTPCTrackletSelector"]
     assert [round(mean) for _, mean, _ in tracklet.ranked] == sorted(round(mean) for _, mean, _ in tracklet.ranked)
 
 
